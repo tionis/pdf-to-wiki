@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import zipfile
 from pathlib import Path
 
 import fitz
 import pytest
+from click.testing import CliRunner
 
 from pdf_to_wiki.config import WikiConfig
 from pdf_to_wiki.ingest.import_blobforge import import_blobforge, _read_from_zip
@@ -72,6 +74,22 @@ class TestReadFromZip:
 class TestImportBlobForge:
     """Tests for the import_blobforge function."""
 
+    class FakeBlobForgeS3:
+        """Minimal S3 fake for BlobForge done-store downloads."""
+
+        def __init__(self, archives_by_key: dict[str, bytes]):
+            self.archives_by_key = archives_by_key
+            self.exists_calls: list[str] = []
+            self.download_calls: list[str] = []
+
+        def exists(self, key: str) -> bool:
+            self.exists_calls.append(key)
+            return key in self.archives_by_key
+
+        def download_file(self, key: str, local_path: str) -> None:
+            self.download_calls.append(key)
+            Path(local_path).write_bytes(self.archives_by_key[key])
+
     def _create_test_pdf(self, path: Path, num_pages: int = 3) -> None:
         """Create a minimal test PDF."""
         doc = fitz.open()
@@ -91,6 +109,22 @@ class TestImportBlobForge:
             if info:
                 zf.writestr("info.json", json.dumps(info))
         return zip_path
+
+    def _create_blobforge_zip_bytes(
+        self,
+        content: str,
+        info: dict | None = None,
+        assets: dict[str, bytes] | None = None,
+    ) -> bytes:
+        """Create an in-memory BlobForge-style conversion zip."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("content.md", content)
+            if info:
+                zf.writestr("info.json", json.dumps(info))
+            for name, data in (assets or {}).items():
+                zf.writestr(name, data)
+        return buf.getvalue()
 
     def test_import_from_zip(self, tmp_path: Path, config: WikiConfig):
         """Import from a BlobForge zip places marker artifact correctly."""
@@ -160,6 +194,73 @@ class TestImportBlobForge:
         cached_md = artifacts.load_text(_resolve_content_key(result["source_id"], config), "marker_full_md", suffix=".md")
         assert cached_md == content
 
+    def test_import_from_s3_by_pdf_hash(self, tmp_path: Path, config: WikiConfig):
+        """Without --zip/--markdown, import downloads BlobForge zip by PDF hash."""
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.ingest.fingerprint import compute_sha256
+
+        pdf_path = tmp_path / "s3_book.pdf"
+        self._create_test_pdf(pdf_path)
+
+        content = "# From S3\n\nDistributed Marker output."
+        file_hash = compute_sha256(pdf_path)
+        done_key = f"pdf/store/out/{file_hash}.zip"
+        fake_s3 = self.FakeBlobForgeS3(
+            {
+                done_key: self._create_blobforge_zip_bytes(
+                    content,
+                    info={"hash": file_hash, "original_filename": "s3_book.pdf"},
+                    assets={"assets/img1.png": b"\x89PNG\r\n\x1a\n"},
+                )
+            }
+        )
+
+        result = import_blobforge(
+            pdf_path=str(pdf_path),
+            config=config,
+            s3_client=fake_s3,
+        )
+
+        assert result["status"] == "imported"
+        assert result["chars"] == len(content)
+        assert result["images"] == 1
+        assert result["blobforge_key"] == done_key
+        assert fake_s3.exists_calls == [done_key]
+        assert fake_s3.download_calls == [done_key]
+
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        cached_md = artifacts.load_text(_resolve_content_key(result["source_id"], config), "marker_full_md", suffix=".md")
+        assert cached_md == content
+
+        saved_info = artifacts.load_json(_resolve_content_key(result["source_id"], config), "blobforge_info")
+        assert saved_info["hash"] == file_hash
+        assert saved_info["s3_key"] == done_key
+
+    def test_import_from_s3_uses_custom_done_prefix(self, tmp_path: Path, config: WikiConfig):
+        """S3 imports support BlobForge namespaces via custom done-store prefix."""
+        from pdf_to_wiki.ingest.fingerprint import compute_sha256
+
+        pdf_path = tmp_path / "custom_prefix.pdf"
+        self._create_test_pdf(pdf_path)
+
+        content = "# Custom Prefix\n\nContent."
+        file_hash = compute_sha256(pdf_path)
+        done_key = f"custom/store/out/{file_hash}.zip"
+        fake_s3 = self.FakeBlobForgeS3(
+            {done_key: self._create_blobforge_zip_bytes(content)}
+        )
+
+        result = import_blobforge(
+            pdf_path=str(pdf_path),
+            config=config,
+            s3_client=fake_s3,
+            s3_prefix_done="custom/store/out",
+        )
+
+        assert result["status"] == "imported"
+        assert fake_s3.exists_calls == [done_key]
+        assert fake_s3.download_calls == [done_key]
+
     def test_import_skip_existing(self, tmp_path: Path, config: WikiConfig):
         """Import skips if marker artifact already exists (without --force)."""
         from pdf_to_wiki.cache.artifact_store import ArtifactStore
@@ -198,6 +299,31 @@ class TestImportBlobForge:
         cached_md = artifacts.load_text(_resolve_content_key(source_id, config), "marker_full_md", suffix=".md")
         assert cached_md == content1
 
+    def test_import_s3_skip_existing_does_not_download(self, tmp_path: Path, config: WikiConfig):
+        """S3 import checks the local artifact before remote lookup."""
+        pdf_path = tmp_path / "skip_s3.pdf"
+        self._create_test_pdf(pdf_path)
+
+        content = "# Existing\n\nOriginal."
+        zip_path = self._create_blobforge_zip(tmp_path, content)
+        import_blobforge(
+            pdf_path=str(pdf_path),
+            config=config,
+            zip_path=str(zip_path),
+        )
+
+        fake_s3 = self.FakeBlobForgeS3({})
+        result = import_blobforge(
+            pdf_path=str(pdf_path),
+            config=config,
+            s3_client=fake_s3,
+            force=False,
+        )
+
+        assert result["status"] == "skipped_existing"
+        assert fake_s3.exists_calls == []
+        assert fake_s3.download_calls == []
+
     def test_import_force_overwrite(self, tmp_path: Path, config: WikiConfig):
         """Import with --force overwrites existing marker artifact."""
         from pdf_to_wiki.cache.artifact_store import ArtifactStore
@@ -232,13 +358,67 @@ class TestImportBlobForge:
         cached_md = artifacts.load_text(_resolve_content_key(result["source_id"], config), "marker_full_md", suffix=".md")
         assert cached_md == content2
 
-    def test_import_requires_zip_or_markdown(self, tmp_path: Path, config: WikiConfig):
-        """Import requires either --zip or --markdown."""
+    def test_import_from_s3_missing_conversion(self, tmp_path: Path, config: WikiConfig):
+        """Missing BlobForge S3 conversion reports the expected hash key."""
+        from pdf_to_wiki.ingest.fingerprint import compute_sha256
+
         pdf_path = tmp_path / "test5.pdf"
         self._create_test_pdf(pdf_path)
+        file_hash = compute_sha256(pdf_path)
+        fake_s3 = self.FakeBlobForgeS3({})
 
-        with pytest.raises(ValueError, match="Must provide either"):
-            import_blobforge(pdf_path=str(pdf_path), config=config)
+        with pytest.raises(FileNotFoundError, match=file_hash[:12]):
+            import_blobforge(
+                pdf_path=str(pdf_path),
+                config=config,
+                s3_client=fake_s3,
+            )
+
+        assert fake_s3.exists_calls == [f"pdf/store/out/{file_hash}.zip"]
+
+    def test_cli_allows_s3_import_without_local_artifact(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """CLI no longer requires --zip or --markdown."""
+        from pdf_to_wiki.cli import main
+
+        pdf_path = tmp_path / "cli_s3.pdf"
+        self._create_test_pdf(pdf_path)
+        calls = {}
+
+        def fake_import_blobforge(**kwargs):
+            calls.update(kwargs)
+            return {
+                "source_id": "cli-s3",
+                "status": "imported",
+                "chars": 123,
+                "images": 0,
+                "blobforge_key": "pdf/store/out/hash.zip",
+            }
+
+        monkeypatch.setattr(
+            "pdf_to_wiki.ingest.import_blobforge.import_blobforge",
+            fake_import_blobforge,
+        )
+
+        result = CliRunner().invoke(
+            main,
+            [
+                "--cache-dir",
+                str(tmp_path / "cache"),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "import-blobforge",
+                str(pdf_path),
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert calls["zip_path"] is None
+        assert calls["markdown_path"] is None
+        assert "S3 key:" in result.output
 
     def test_import_saves_blobforge_info(self, tmp_path: Path, config: WikiConfig):
         """BlobForge info.json is saved as an artifact."""

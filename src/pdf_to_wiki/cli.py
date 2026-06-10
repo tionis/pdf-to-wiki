@@ -596,7 +596,14 @@ def import_blobforge_cmd(ctx: click.Context, pdf_path: str, zip_path: str | None
     extraction, and image/dingbat processing — but those are all fast
     (seconds, not hours).
 
+    If neither --zip nor --markdown is provided, the command uses the
+    PDF's SHA-256 hash to fetch the completed conversion from BlobForge
+    S3 using BLOBFORGE_S3_* environment variables.
+
     Examples:
+
+      # Import from BlobForge S3 by PDF hash, then build:
+      pdf-to-wiki import-blobforge book.pdf --build
 
       # Import from a BlobForge zip, then build:
       pdf-to-wiki import-blobforge book.pdf --zip abc123.zip --build
@@ -607,8 +614,8 @@ def import_blobforge_cmd(ctx: click.Context, pdf_path: str, zip_path: str | None
       # Import and build with glossary:
       pdf-to-wiki import-blobforge book.pdf --zip abc123.zip --build --glossary
     """
-    if not zip_path and not markdown_path:
-        click.echo("Must provide either --zip or --markdown.", err=True)
+    if zip_path and markdown_path:
+        click.echo("Provide only one of --zip or --markdown.", err=True)
         raise SystemExit(1)
 
     cfg = ctx.obj["config"]
@@ -632,6 +639,8 @@ def import_blobforge_cmd(ctx: click.Context, pdf_path: str, zip_path: str | None
     click.echo(f"Markdown:     {chars:,} chars")
     if images:
         click.echo(f"Images:       {images}")
+    if result.get("blobforge_key"):
+        click.echo(f"S3 key:       {result['blobforge_key']}")
 
     if status == "skipped_existing":
         click.echo(result["message"])

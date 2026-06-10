@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**299 tests passing.**
+**303 tests passing.**
 
 ---
 
@@ -113,7 +113,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 299 tests passing
+- [x] 303 tests passing
 
 ---
 
@@ -265,6 +265,16 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-08 — BlobForge S3 auto-import, 303 tests
+
+- BlobForge import now defaults to direct S3 lookup when neither `--zip` nor `--markdown` is supplied:
+  - Registers the PDF first and uses its SHA-256 hash as the BlobForge job key
+  - Downloads `store/out/<sha256>.zip` under `BLOBFORGE_S3_PREFIX` (default `pdf/`)
+  - Uses `BLOBFORGE_S3_*` environment variables via a minimal `boto3` client, with BlobForge package fallback
+  - Checks the local `marker_full_md.md` artifact before contacting S3
+  - Preserves local `--zip` and `--markdown` import modes
+  - 5 new tests for S3 lookup, custom prefixes, local-cache skip, missing conversions, and CLI no-local-artifact invocation
 
 ### 2025-04-20 — Hash-addressed cache + migration, 299 tests
 

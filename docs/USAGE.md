@@ -235,7 +235,21 @@ Import a BlobForge conversion and optionally run the full pipeline. This places 
 
 The original PDF is still needed for TOC extraction, page-label extraction, and dingbat/image processing — but those are all fast (seconds, not hours).
 
+If neither `--zip` nor `--markdown` is provided, the command computes the PDF's SHA-256 hash and downloads the completed BlobForge archive from S3 at `store/out/<sha256>.zip` under the configured BlobForge prefix. S3 configuration comes from BlobForge-compatible environment variables:
+
+- `BLOBFORGE_S3_BUCKET`
+- `BLOBFORGE_S3_PREFIX` (defaults to `pdf/`)
+- `BLOBFORGE_S3_REGION`
+- `BLOBFORGE_S3_ENDPOINT_URL`
+- `BLOBFORGE_S3_ACCESS_KEY_ID`
+- `BLOBFORGE_S3_SECRET_ACCESS_KEY`
+
+Direct S3 import requires either `boto3` or the `blobforge` package to be importable. Local `--zip` and `--markdown` imports do not require either dependency.
+
 ```bash
+# Import from BlobForge S3 by PDF hash, then build:
+pdf-to-wiki import-blobforge book.pdf --build
+
 # Import from a BlobForge conversion zip, then build:
 pdf-to-wiki import-blobforge book.pdf --zip abc123.zip --build
 
@@ -252,6 +266,7 @@ pdf-to-wiki import-blobforge book.pdf --zip abc123.zip --force --build
 Options:
 - `--zip <path>` — Path to BlobForge conversion zip (contains content.md, assets/, info.json)
 - `--markdown <path>` — Path to already-extracted content.md file
+- no `--zip`/`--markdown` — Fetch BlobForge conversion zip from S3 by PDF SHA-256 hash
 - `--force` — Overwrite existing marker artifact
 - `--build` — Automatically run the full pipeline after import
 - `--glossary` — Extract glossary and entity pages (auto-enabled for Marker)
