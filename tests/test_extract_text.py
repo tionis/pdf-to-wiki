@@ -118,6 +118,77 @@ class TestExtractText:
         text = engine.extract_page_range(str(pdf_path), 0, 2)
         assert "dragons" in text
 
+    def test_marker_fallback_reuses_identical_page_ranges(
+        self,
+        tmp_path: Path,
+        config: WikiConfig,
+        monkeypatch,
+    ):
+        """Marker fallback should not re-extract identical PyMuPDF ranges."""
+        import pdf_to_wiki.extract
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.extract.marker_engine import MarkerEngine
+        from pdf_to_wiki.ingest.extract_text import _extract_with_marker
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        pdf_path = tmp_path / "book.pdf"
+        create_test_pdf(pdf_path, num_pages=1)
+        source = register_pdf(str(pdf_path), config)
+
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_text(
+            source.sha256,
+            "marker_full_md",
+            "# Unrelated\n\nNo section headings here.",
+            suffix=".md",
+        )
+
+        tree = SectionTree(
+            source_id=source.source_id,
+            root_ids=[f"{source.source_id}/alpha", f"{source.source_id}/beta"],
+            nodes={
+                f"{source.source_id}/alpha": SectionNode(
+                    section_id=f"{source.source_id}/alpha",
+                    source_id=source.source_id,
+                    title="Alpha",
+                    slug="alpha",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                f"{source.source_id}/beta": SectionNode(
+                    section_id=f"{source.source_id}/beta",
+                    source_id=source.source_id,
+                    title="Beta",
+                    slug="beta",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+
+        class FakePyMuPDF:
+            calls: list[tuple[int, int]] = []
+
+            def extract_page_range(self, _pdf_path, start_page, end_page):
+                self.calls.append((start_page, end_page))
+                return f"fallback {start_page}-{end_page}"
+
+        fake_pymupdf = FakePyMuPDF()
+
+        def fake_get_engine(name, _config):
+            assert name == "pymupdf"
+            return fake_pymupdf
+
+        monkeypatch.setattr(pdf_to_wiki.extract, "get_engine", fake_get_engine)
+
+        result = _extract_with_marker(source, tree, MarkerEngine(config), config)
+
+        assert fake_pymupdf.calls == [(0, 0)]
+        assert result[f"{source.source_id}/alpha"] == "fallback 0-0"
+        assert result[f"{source.source_id}/beta"] == "fallback 0-0"
+
 class TestSplitMarkdownByHeadings:
     """Tests for the split_markdown_by_headings function."""
 

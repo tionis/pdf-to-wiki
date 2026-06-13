@@ -116,6 +116,7 @@ def extract_text(
         # Pre-compute which sections share a start page with a sibling
         # (used to pass start_heading for mid-page extraction)
         overlap_sections = _find_overlapping_siblings(tree)
+        page_range_cache: dict[tuple[int, int], str] = {}
 
         extracted = {}
         for section_id, node in tree.nodes.items():
@@ -134,10 +135,18 @@ def extract_text(
             if section_id in overlap_sections:
                 start_heading = node.title
 
-            text = engine_instance.extract_page_range(
-                source.path, node.pdf_page_start, end_page,
-                start_heading=start_heading,
-            )
+            if start_heading is None:
+                cache_key = (node.pdf_page_start, end_page)
+                if cache_key not in page_range_cache:
+                    page_range_cache[cache_key] = engine_instance.extract_page_range(
+                        source.path, node.pdf_page_start, end_page
+                    )
+                text = page_range_cache[cache_key]
+            else:
+                text = engine_instance.extract_page_range(
+                    source.path, node.pdf_page_start, end_page,
+                    start_heading=start_heading,
+                )
             extracted[section_id] = text
 
     # Extract images from PDF and rewrite references
@@ -240,6 +249,7 @@ def _extract_with_marker(source, tree: SectionTree, engine, config: WikiConfig) 
         )
         from pdf_to_wiki.extract import get_engine
         pymupdf = get_engine("pymupdf", config)
+        page_range_cache: dict[tuple[int, int], str] = {}
         for section_id in missing:
             node = tree.nodes[section_id]
             # Clip parent sections to only include pages before first child
@@ -249,7 +259,12 @@ def _extract_with_marker(source, tree: SectionTree, engine, config: WikiConfig) 
                     tree.nodes[cid].pdf_page_start for cid in node.children
                 )
                 end_page = min(end_page, max(first_child_start - 1, node.pdf_page_start))
-            text = pymupdf.extract_page_range(source.path, node.pdf_page_start, end_page)
+            cache_key = (node.pdf_page_start, end_page)
+            if cache_key not in page_range_cache:
+                page_range_cache[cache_key] = pymupdf.extract_page_range(
+                    source.path, node.pdf_page_start, end_page
+                )
+            text = page_range_cache[cache_key]
             extracted[section_id] = text
 
     return extracted
