@@ -170,6 +170,21 @@ class TestEntitySlug:
         from pdf_to_wiki.emit.entity_pages import entity_slug
         assert entity_slug("---") == "unknown"
 
+    def test_long_term_is_capped_with_hash_suffix(self):
+        from pdf_to_wiki.emit.entity_pages import entity_slug
+
+        slug = entity_slug(" ".join(["verylongterm"] * 40))
+
+        assert len(slug) == 96
+        assert slug.endswith("-621816a5")
+
+    def test_long_term_slug_is_deterministic(self):
+        from pdf_to_wiki.emit.entity_pages import entity_slug
+
+        term = "A very long entity term " * 30
+
+        assert entity_slug(term) == entity_slug(term)
+
 
 # ── Entity page generation tests ─────────────────────────────────────
 

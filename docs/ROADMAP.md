@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**311 tests passing.**
+**313 tests passing.**
 
 ---
 
@@ -113,7 +113,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 311 tests passing
+- [x] 313 tests passing
 
 ---
 
@@ -265,6 +265,11 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-13 — Entity slug length cap, 313 tests
+
+- Entity page slugs are now capped with a stable hash suffix so malformed long glossary terms cannot exceed filesystem filename limits.
+- 2 new regression tests for long entity slug length and determinism.
 
 ### 2026-06-13 — Cached fallback page-range extraction, 311 tests
 

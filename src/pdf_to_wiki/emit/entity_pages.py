@@ -23,6 +23,7 @@ An entities/index.md page provides an alphabetical index of all entities.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from pdf_to_wiki.models import SectionTree
 
 logger = get_logger(__name__)
+
+_MAX_ENTITY_SLUG_LENGTH = 96
 
 
 # ── Slug generation ────────────────────────────────────────────────────
@@ -54,7 +57,13 @@ def entity_slug(term: str) -> str:
     slug = re.sub(r'-+', '-', slug)
     # Strip leading/trailing hyphens
     slug = slug.strip('-')
-    return slug or "unknown"
+    if not slug:
+        return "unknown"
+    if len(slug) > _MAX_ENTITY_SLUG_LENGTH:
+        digest = hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8]
+        prefix_len = _MAX_ENTITY_SLUG_LENGTH - len(digest) - 1
+        slug = f"{slug[:prefix_len].rstrip('-')}-{digest}"
+    return slug
 
 
 # ── Entity stub generation ────────────────────────────────────────────
