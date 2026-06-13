@@ -189,6 +189,78 @@ class TestExtractText:
         assert result[f"{source.source_id}/alpha"] == "fallback 0-0"
         assert result[f"{source.source_id}/beta"] == "fallback 0-0"
 
+    def test_non_marker_extraction_reuses_same_page_sibling_ranges(
+        self,
+        tmp_path: Path,
+        config: WikiConfig,
+    ):
+        """Non-Marker extraction should cache ranges before overlap trimming."""
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.extract import BaseEngine, register_engine
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        pdf_path = tmp_path / "book.pdf"
+        create_test_pdf(pdf_path, num_pages=1)
+        source = register_pdf(str(pdf_path), config)
+
+        tree = SectionTree(
+            source_id=source.source_id,
+            root_ids=[f"{source.source_id}/alpha", f"{source.source_id}/beta"],
+            nodes={
+                f"{source.source_id}/alpha": SectionNode(
+                    section_id=f"{source.source_id}/alpha",
+                    source_id=source.source_id,
+                    title="Alpha",
+                    slug="alpha",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                f"{source.source_id}/beta": SectionNode(
+                    section_id=f"{source.source_id}/beta",
+                    source_id=source.source_id,
+                    title="Beta",
+                    slug="beta",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source.sha256, "section_tree", tree.model_dump())
+
+        @register_engine("counting-cache-test")
+        class CountingEngine(BaseEngine):
+            calls: list[tuple[int, int]] = []
+
+            def extract_page_range(
+                self,
+                _pdf_path: str,
+                start_page: int,
+                end_page: int,
+                start_heading: str | None = None,
+            ) -> str:
+                assert start_heading is None
+                self.calls.append((start_page, end_page))
+                return "Alpha\nalpha text\n\nBeta\nbeta text"
+
+            @property
+            def engine_name(self) -> str:
+                return "counting-cache-test"
+
+            @property
+            def engine_version(self) -> str:
+                return "test"
+
+        CountingEngine.calls = []
+
+        result = extract_text(source.source_id, config, engine="counting-cache-test")
+
+        assert CountingEngine.calls == [(0, 0)]
+        assert result[f"{source.source_id}/alpha"]
+        assert result[f"{source.source_id}/beta"]
+
 class TestSplitMarkdownByHeadings:
     """Tests for the split_markdown_by_headings function."""
 

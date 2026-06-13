@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**310 tests passing.**
+**311 tests passing.**
 
 ---
 
@@ -113,7 +113,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 310 tests passing
+- [x] 311 tests passing
 
 ---
 
@@ -266,11 +266,12 @@ These items were evaluated and removed from the roadmap:
 
 ## Change Log
 
-### 2026-06-13 — Cached fallback page-range extraction, 310 tests
+### 2026-06-13 — Cached fallback page-range extraction, 311 tests
 
 - PyMuPDF fallback extraction now caches identical page ranges within a source rebuild.
 - This prevents bad or overly granular synthesized TOCs from repeatedly extracting the same page dozens of times when Marker heading matching misses those sections.
-- 1 new regression test for Marker fallback range reuse.
+- Non-Marker extraction also caches each page range once and trims same-page sibling sections in memory instead of running one `start_heading` extraction per sibling.
+- 2 new regression tests for Marker fallback range reuse and non-Marker same-page sibling reuse.
 
 ### 2026-06-13 — Marker split quality and BlobForge rebuild fixes, 309 tests
 

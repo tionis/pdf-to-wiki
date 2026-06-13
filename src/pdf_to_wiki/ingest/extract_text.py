@@ -113,9 +113,6 @@ def extract_text(
     if engine_name == "marker":
         extracted = _extract_with_marker(source, tree, engine_instance, config)
     else:
-        # Pre-compute which sections share a start page with a sibling
-        # (used to pass start_heading for mid-page extraction)
-        overlap_sections = _find_overlapping_siblings(tree)
         page_range_cache: dict[tuple[int, int], str] = {}
 
         extracted = {}
@@ -128,26 +125,17 @@ def extract_text(
                 )
                 end_page = min(end_page, max(first_child_start - 1, node.pdf_page_start))
 
-            # If this section shares a start page with a sibling,
-            # pass the section title as start_heading so the engine
-            # can extract only from the heading onwards on the first page
-            start_heading = None
-            if section_id in overlap_sections:
-                start_heading = node.title
-
-            if start_heading is None:
-                cache_key = (node.pdf_page_start, end_page)
-                if cache_key not in page_range_cache:
-                    page_range_cache[cache_key] = engine_instance.extract_page_range(
-                        source.path, node.pdf_page_start, end_page
-                    )
-                text = page_range_cache[cache_key]
-            else:
-                text = engine_instance.extract_page_range(
-                    source.path, node.pdf_page_start, end_page,
-                    start_heading=start_heading,
+            cache_key = (node.pdf_page_start, end_page)
+            if cache_key not in page_range_cache:
+                page_range_cache[cache_key] = engine_instance.extract_page_range(
+                    source.path, node.pdf_page_start, end_page
                 )
+            text = page_range_cache[cache_key]
             extracted[section_id] = text
+
+        # Trim same-page sibling sections after extraction rather than
+        # re-extracting the same page range once per sibling heading.
+        extracted = _split_overlapping_sections(extracted, tree)
 
     # Extract images from PDF and rewrite references
     image_map = _extract_images(source, config)
