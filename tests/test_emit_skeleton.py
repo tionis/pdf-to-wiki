@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from conftest import create_test_pdf
 
+from pdf_to_wiki.cache.artifact_store import ArtifactStore
 from pdf_to_wiki.config import WikiConfig
 from pdf_to_wiki.emit.markdown_writer import emit_skeleton
 from pdf_to_wiki.ingest.build_section_tree import build_section_tree
@@ -179,6 +181,36 @@ class TestEmitSkeleton:
 
         # Section B should have been cleaned up
         assert not sec_b_file.exists(), f"Stale file should be removed: {sec_b_file}"
+
+    def test_duplicate_sha_source_alias_is_remapped_on_emit(self, tmp_path: Path, config: WikiConfig):
+        """Identical PDFs registered under different source IDs emit under the requested alias."""
+        pdf_b = tmp_path / "alias-b.pdf"
+        pdf_a = tmp_path / "alias-a.pdf"
+        toc_entries = [[1, "Chapter 1", 1]]
+        create_test_pdf(pdf_b, num_pages=5, toc_entries=toc_entries)
+        shutil.copyfile(pdf_b, pdf_a)
+
+        source_b = register_pdf(str(pdf_b), config)
+        extract_toc(source_b.source_id, config)
+        extract_page_labels(source_b.source_id, config)
+        tree_b = build_section_tree(source_b.source_id, config)
+
+        section_id_b = next(iter(tree_b.nodes))
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source_b.sha256, "extract_text", {section_id_b: "Cached alias body."})
+
+        source_a = register_pdf(str(pdf_a), config)
+        manifest = emit_skeleton(source_a.source_id, config, force=True)
+
+        assert all(section_id.startswith("alias-a/") for section_id in manifest)
+        assert all(path.startswith("books/alias-a/") for path in manifest.values())
+
+        output_dir = config.resolved_output_dir()
+        emitted_path = output_dir / next(iter(manifest.values()))
+        content = emitted_path.read_text()
+        assert "source_pdf_id: alias-a" in content
+        assert "section_id: alias-a/chapter-1" in content
+        assert "Cached alias body." in content
 
 
 class TestEmitFilters:

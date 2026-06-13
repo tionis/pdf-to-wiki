@@ -95,6 +95,9 @@ def emit_skeleton(
     if tree_data is None:
         raise ValueError(f"No section tree for {source_id}. Run 'build-section-tree' first.")
     tree = SectionTree(**tree_data)
+    cached_source_id = tree.source_id
+    if cached_source_id != source_id:
+        tree = _remap_tree_source(tree, source_id, config.books_dir)
 
     # Apply section/page filters
     sections_to_emit = _filter_sections(tree, section_filter, page_filter)
@@ -105,6 +108,8 @@ def emit_skeleton(
 
     # Load extracted text if available
     extracted_text: dict[str, str] | None = artifacts.load_json(source.sha256, "extract_text")
+    if extracted_text is not None and cached_source_id != source_id:
+        extracted_text = _remap_extracted_text_source(extracted_text, cached_source_id, source_id)
     if extracted_text is not None:
         logger.info(f"Loaded extracted text for {len(extracted_text)} sections")
     else:
@@ -187,6 +192,77 @@ def emit_skeleton(
     logger.info(f"Emitted {len(emit_manifest)} Markdown notes for {source_id}")
     db.close()
     return emit_manifest
+
+
+def _remap_source_id(value: str | None, old_source_id: str, new_source_id: str) -> str | None:
+    """Remap a source-id-prefixed section ID from one alias to another."""
+    if value is None:
+        return None
+    if value == old_source_id:
+        return new_source_id
+    old_prefix = f"{old_source_id}/"
+    if value.startswith(old_prefix):
+        return f"{new_source_id}/{value[len(old_prefix):]}"
+    return value
+
+
+def _remap_output_path(path: str | None, old_source_id: str, new_source_id: str, books_dir: str) -> str | None:
+    """Remap an emitted book path from one source alias to another."""
+    if not path:
+        return path
+    old_prefix = f"{books_dir}/{old_source_id}/"
+    if path.startswith(old_prefix):
+        return f"{books_dir}/{new_source_id}/{path[len(old_prefix):]}"
+    return path
+
+
+def _remap_tree_source(tree: SectionTree, source_id: str, books_dir: str) -> SectionTree:
+    """Return a copy of a cached tree rewritten for a different source alias.
+
+    Content-addressed artifacts are shared by SHA-256, but section IDs and
+    output paths are source-id namespaced. Identical PDFs registered under
+    multiple source IDs therefore need an alias rewrite at emit time.
+    """
+    old_source_id = tree.source_id
+    data = tree.model_dump()
+    data["source_id"] = source_id
+    data["root_ids"] = [
+        _remap_source_id(root_id, old_source_id, source_id) or root_id
+        for root_id in data.get("root_ids", [])
+    ]
+
+    remapped_nodes = {}
+    for old_node_id, node_data in data.get("nodes", {}).items():
+        new_node_id = _remap_source_id(old_node_id, old_source_id, source_id) or old_node_id
+        node_data["section_id"] = _remap_source_id(node_data.get("section_id"), old_source_id, source_id)
+        node_data["source_id"] = source_id
+        node_data["parent_id"] = _remap_source_id(node_data.get("parent_id"), old_source_id, source_id)
+        node_data["children"] = [
+            _remap_source_id(child_id, old_source_id, source_id) or child_id
+            for child_id in node_data.get("children", [])
+        ]
+        node_data["markdown_output_path"] = _remap_output_path(
+            node_data.get("markdown_output_path"),
+            old_source_id,
+            source_id,
+            books_dir,
+        )
+        remapped_nodes[new_node_id] = node_data
+
+    data["nodes"] = remapped_nodes
+    return SectionTree(**data)
+
+
+def _remap_extracted_text_source(
+    extracted_text: dict[str, str],
+    old_source_id: str,
+    new_source_id: str,
+) -> dict[str, str]:
+    """Remap extracted-text section keys from one source alias to another."""
+    return {
+        _remap_source_id(section_id, old_source_id, new_source_id) or section_id: text
+        for section_id, text in extracted_text.items()
+    }
 
 
 def _filter_sections(

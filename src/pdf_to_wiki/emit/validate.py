@@ -110,7 +110,10 @@ def validate_wiki(source_id: str, config: WikiConfig) -> ValidationReport:
     sha256 = db.get_sha256(source_id)
     db.close()
     content_key = sha256 or source_id  # fallback
-    emit_manifest = artifacts.load_json(content_key, "emit_manifest") or {}
+    emit_manifest = artifacts.load_json(source_id, "emit_manifest")
+    if emit_manifest is None:
+        emit_manifest = artifacts.load_json(content_key, "emit_manifest")
+    emit_manifest = emit_manifest or {}
 
     # Collect all .md files in the book directory
     all_md_files: set[str] = set()

@@ -362,11 +362,10 @@ def find_entity_references(
             pos = m.start()
             # Check that this isn't inside a Markdown link or heading
             line_start = text.rfind('\n', 0, pos) + 1
-            line = text[line_start:text.find('\n', pos)] if text.find('\n', pos) != -1 else text[line_start:]
             line_prefix = text[line_start:pos]
 
             # Skip if already inside a link [...](...)
-            if '[' in line_prefix and ']' not in line_prefix:
+            if _is_inside_markdown_link(text, pos):
                 continue
             # Skip if this is a heading line
             if line_prefix.strip().startswith('#'):
@@ -385,6 +384,21 @@ def find_entity_references(
                 results.append((pos, actual_text, canonical))
 
     return results
+
+
+def _is_inside_markdown_link(text: str, pos: int) -> bool:
+    """Return True if pos is inside a Markdown inline link or image span."""
+    line_start = text.rfind("\n", 0, pos) + 1
+    line_end = text.find("\n", pos)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    rel_pos = pos - line_start
+
+    for match in re.finditer(r"!?\[[^\]\n]*\]\([^\)\n]*\)", line):
+        if match.start() <= rel_pos < match.end():
+            return True
+    return False
 
 
 def inject_entity_links(
@@ -487,7 +501,7 @@ def inject_entity_links(
             line_prefix = text[line_start:pos]
 
             # Skip if already inside a link [...](...)
-            if '[' in line_prefix and ']' not in line_prefix:
+            if _is_inside_markdown_link(text, pos):
                 continue
             # Skip if this is a heading line
             if line_prefix.strip().startswith('#'):
@@ -497,11 +511,6 @@ def inject_entity_links(
             after = text[end_pos:end_pos+2]
             if before.endswith('**') and after.startswith('**'):
                 continue
-            # Skip if preceded by '(' — inside link target ](...
-            preceding = text[max(0, pos-50):pos]
-            if ']' in preceding and '(' in preceding[preceding.rfind(']'):]:
-                continue
-
             # Verify the actual text matches
             actual_text = text[pos:end_pos]
             if actual_text.lower() != term_lower:

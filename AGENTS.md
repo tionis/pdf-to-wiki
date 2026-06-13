@@ -46,7 +46,7 @@ These are **non-negotiable** unless explicitly reconsidered:
   - `AGENTS.md` (if agent-facing conventions change)
 - **Run the test suite** before declaring work done: `uv run pytest tests/ -v`
 - **Tests must use `engine="pymupdf"`** — Marker requires ML models and takes minutes per test.
-- **313 tests passing** — run `uv run pytest tests/ -q` to verify.
+- **317 tests passing** — run `uv run pytest tests/ -q` to verify.
 
 ---
 
@@ -88,7 +88,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/cache/` | SQLite cache, artifact store (hash-addressed), step manifests |
 | `src/pdf_to_wiki/llm/` | (Stub) Dropped from roadmap — kept as placeholder |
 | `data/` | Runtime data (cache, artifacts, outputs) — gitignored |
-| `tests/` | Test suite (313 tests) |
+| `tests/` | Test suite (317 tests) |
 
 ---
 

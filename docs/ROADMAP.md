@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**313 tests passing.**
+**317 tests passing.**
 
 ---
 
@@ -113,7 +113,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 313 tests passing
+- [x] 317 tests passing
 
 ---
 
@@ -265,6 +265,19 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-13 — Duplicate PDF source alias emission, 317 tests
+
+- Emission remaps cached section trees and extracted-text keys when identical PDFs share a SHA-256 but are registered under different source IDs.
+- Validation now prefers the source-id emit manifest before falling back to the content-hash manifest.
+- Prevents stale or broken index-only output for duplicate source aliases.
+- 2 new regression tests for duplicate-SHA emission and validation.
+
+### 2026-06-13 — Entity link destination guard, 315 tests
+
+- Entity link injection now skips the full span of existing Markdown inline links and image links, including long link destinations.
+- Prevents injected glossary links from corrupting existing section links such as `rolling-dice.md`.
+- 2 new regression tests for reference detection and injection inside long link destinations.
 
 ### 2026-06-13 — Entity slug length cap, 313 tests
 

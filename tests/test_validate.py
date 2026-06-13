@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from conftest import create_test_pdf
@@ -128,3 +129,25 @@ class TestValidation:
         assert "test" in summary
         assert "10" in summary
         assert "✅ No issues found" in summary
+
+    def test_duplicate_sha_validation_uses_source_manifest(self, tmp_path: Path, config: WikiConfig):
+        """Validation uses the source-id manifest when identical PDFs share a hash."""
+        pdf_b = tmp_path / "alias-b.pdf"
+        pdf_a = tmp_path / "alias-a.pdf"
+        toc_entries = [[1, "Chapter 1", 1]]
+        create_test_pdf(pdf_b, num_pages=5, toc_entries=toc_entries)
+        shutil.copyfile(pdf_b, pdf_a)
+
+        source_b = register_pdf(str(pdf_b), config)
+        extract_toc(source_b.source_id, config)
+        extract_page_labels(source_b.source_id, config)
+        build_section_tree(source_b.source_id, config)
+
+        source_a = register_pdf(str(pdf_a), config)
+        emit_skeleton(source_a.source_id, config, force=True)
+        emit_skeleton(source_b.source_id, config, force=True)
+
+        report = validate_wiki(source_a.source_id, config)
+
+        assert report.total_files > 0
+        assert report.orphan_files == []

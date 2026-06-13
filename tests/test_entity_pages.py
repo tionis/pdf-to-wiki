@@ -431,6 +431,19 @@ class TestFindEntityReferences:
         # The bold-wrapped term should be skipped
         assert len(refs) == 0 or all(r[2] != "Action" for r in refs)
 
+    def test_skip_existing_link_destinations(self):
+        """Skips terms inside existing Markdown link targets."""
+        from pdf_to_wiki.emit.entity_pages import find_entity_references
+
+        entity_terms = {"dice": "Dice"}
+        text = "See [Time](../../../rules/very/long/path/rolling-dice.md). Roll dice."
+
+        refs = find_entity_references(text, entity_terms)
+
+        assert len(refs) == 1
+        assert refs[0][1] == "dice"
+        assert refs[0][0] == text.rfind("dice")
+
 
 # ── Integration test ──────────────────────────────────────────────────
 
@@ -542,8 +555,21 @@ class TestInjectEntityLinks:
         result = inject_entity_links(text, entity_terms, "books/book/chapter/section.md", "books", "book")
 
         # Should only link the second occurrence
-        link_count = result.count("[action](") + result.count("[Action](")
-        assert link_count == 1  # Only the plain-text occurrence
+        assert "[Action](combat.md)" in result
+        assert result.count("../entities/action.md") == 1
+
+    def test_skip_existing_link_destinations(self):
+        """Terms inside existing Markdown link destinations are not re-linked."""
+        from pdf_to_wiki.emit.entity_pages import inject_entity_links
+
+        entity_terms = {"dice": "Dice"}
+        existing = "[Time](../../../rules/very/long/path/rolling-dice.md)"
+        text = f"See {existing}. Roll dice."
+        result = inject_entity_links(text, entity_terms, "books/book/chapter/section.md", "books", "book")
+
+        assert existing in result
+        assert "rolling-[dice]" not in result
+        assert "Roll [dice](" in result
 
     def test_relative_path_depth(self):
         """Links use correct relative path depth."""
