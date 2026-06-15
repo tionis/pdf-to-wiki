@@ -46,7 +46,7 @@ These are **non-negotiable** unless explicitly reconsidered:
   - `AGENTS.md` (if agent-facing conventions change)
 - **Run the test suite** before declaring work done: `uv run pytest tests/ -v`
 - **Tests must use `engine="pymupdf"`** — Marker requires ML models and takes minutes per test.
-- **344 tests passing** — run `uv run pytest tests/ -q` to verify.
+- **362 tests passing** — run `uv run pytest tests/ -q` to verify.
 
 ---
 
@@ -62,8 +62,8 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/ingest/register_pdf.py` | PDF registration + SHA-256 fingerprinting |
 | `src/pdf_to_wiki/ingest/extract_toc.py` | TOC extraction via PyMuPDF, no-TOC fallback (`_synthesize_toc_from_headings()`) |
 | `src/pdf_to_wiki/ingest/extract_page_labels.py` | Page labels via pypdf |
-| `src/pdf_to_wiki/ingest/build_section_tree.py` | Section tree: TOC + labels → canonical tree, `_unwrap_single_root()`, `_dedup_slug()`, parent clipping |
-| `src/pdf_to_wiki/ingest/extract_text.py` | Extraction orchestration (engine dispatch, caching, `_extract_with_marker()`, `_find_overlapping_siblings()`) |
+| `src/pdf_to_wiki/ingest/build_section_tree.py` | Section tree: TOC + labels → canonical tree, `_unwrap_single_root()`, duplicate sibling slug deduplication, parent clipping |
+| `src/pdf_to_wiki/ingest/extract_text.py` | Extraction orchestration (engine dispatch, caching, Marker fallback reuse, `_split_overlapping_sections()`) |
 | `src/pdf_to_wiki/extract/` | Extraction engine framework + engine implementations |
 | `src/pdf_to_wiki/extract/__init__.py` | `BaseEngine` ABC, `@register_engine`, `get_engine()`, `list_engines()` |
 | `src/pdf_to_wiki/extract/marker_engine.py` | Marker engine: `extract_full_pdf()`, `split_markdown_by_headings()` (3-pass: match/absorb/assemble), `_extract_by_page_range()` |
@@ -89,7 +89,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/cache/` | SQLite cache, artifact store (hash-addressed), step manifests |
 | `src/pdf_to_wiki/llm/` | (Stub) Dropped from roadmap — kept as placeholder |
 | `data/` | Runtime data (cache, artifacts, outputs) — gitignored |
-| `tests/` | Test suite (344 tests) |
+| `tests/` | Test suite (362 tests) |
 
 ---
 
@@ -123,7 +123,11 @@ PyMuPDF extracts images from each page to `books/<source_id>/.assets/` as PNG fi
 
 ### No-TOC PDF Fallback
 
-When a PDF has no embedded bookmarks, `extract_toc()` calls `_synthesize_toc_from_headings()` which scans the PDF for text spans with font sizes significantly larger than body text. Heading levels are estimated by relative font size: ≥2.0× body → L1, ≥1.5× → L2, ≥1.3× → L3. Consecutive duplicate headings (running headers) are deduplicated.
+When a PDF has no embedded bookmarks, `extract_toc()` calls `_synthesize_toc_from_headings()` which scans the PDF for geometry-aware heading candidates. It uses both document-wide and page-local body font sizes, removes duplicate overlay text, merges wrapped heading lines only when visually adjacent, skips bottom running footers and early table-of-contents rows, and rejects obvious prose candidates. Heading levels are estimated by relative font size: ≥2.0× body → L1, ≥1.5× → L2, otherwise L3. Consecutive duplicate headings are deduplicated.
+
+### Same-Page Boundary Trimming
+
+`_split_overlapping_sections()` trims extracted text for same-page siblings and same-page parent/child boundaries after extraction. Heading matching tolerates spaced dashes, slash spacing (`AITU / QAITU`), spaced letter runs (`É G Ú N`), split accented words (`MORR Í GAN`), object-replacement glyphs, compact spacing differences, and headings split across up to three adjacent lines.
 
 ### Build-time Validation
 

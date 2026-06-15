@@ -130,11 +130,12 @@ def _construct_tree(
     stack: list[tuple[str, str]] = []
     # Track TOC entries with section_ids for page-range computation
     ordered_sections: list[tuple[str, int, int]] = []  # (section_id, level, pdf_page)
+    sibling_slug_counts: dict[str | None, dict[str, int]] = {}
 
     for entry in toc:
         level = entry.level
         title = entry.title
-        slug = _slugify(title)
+        base_slug = _slugify(title)
 
         # Trim stack: keep only ancestors at levels 1..level-1
         # stack[i] = last entry at level i+1
@@ -148,6 +149,8 @@ def _construct_tree(
         if level >= 2 and len(stack) >= level - 1:
             parent_id = stack[level - 2][0]
             parent_slug_path = stack[level - 2][1]
+
+        slug = _deduplicate_sibling_slug(base_slug, sibling_slug_counts.setdefault(parent_id, {}))
 
         # Build slug path
         if parent_slug_path:
@@ -195,6 +198,15 @@ def _construct_tree(
     tree = _unwrap_single_root(tree)
 
     return tree
+
+
+def _deduplicate_sibling_slug(slug: str, sibling_counts: dict[str, int]) -> str:
+    """Return a slug unique among siblings, preserving the first occurrence."""
+    count = sibling_counts.get(slug, 0) + 1
+    sibling_counts[slug] = count
+    if count == 1:
+        return slug
+    return f"{slug}-{count}"
 
 
 def _unwrap_single_root(tree: SectionTree) -> SectionTree:

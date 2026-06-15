@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**344 tests passing.**
+**362 tests passing.**
 
 ---
 
@@ -114,7 +114,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 344 tests passing
+- [x] 362 tests passing
 
 ---
 
@@ -266,6 +266,30 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-15 — Synthetic TOC and boundary hardening pass, 362 tests
+
+- No-TOC fallback now keeps candidate geometry, removes duplicate PDF overlay
+  text, merges same-baseline fragments, and only merges wrapped headings when
+  they are visually adjacent.
+- Synthetic TOC generation now uses page-local body font sizes, rejects large
+  prose lines, skips bottom running footers, and filters early table-of-contents
+  rows such as `INTRODUCTION 5`.
+- Section tree construction now deduplicates duplicate sibling slugs with
+  stable numeric suffixes instead of overwriting earlier siblings.
+- Marker rebuilds without the local `marker` package now reuse cached
+  `extract_text` sections whose IDs still match the current tree and fill only
+  missing sections with PyMuPDF.
+- Same-page boundary trimming now handles slash spacing, spaced letter runs,
+  split accented words, object-replacement glyphs, compact spacing differences,
+  multi-line headings, and parent/child sections that start on the same page.
+- Glossary emission removes stale `glossary.md` files when a source no longer
+  has glossary data.
+- Rebuilt all 88 registered wiki outputs. Validation is clean across all
+  sources: 0 broken links, 0 broken images, 0 orphan files, 0 unresolved page
+  refs, 0 warnings. Quality audit issue count is 648, dominated by intentionally
+  tiny card/condition notes; same-page heading bleed is down to 35.
+- 18 new regression tests.
 
 ### 2026-06-15 — Wiki quality audit and output repair pass, 344 tests
 

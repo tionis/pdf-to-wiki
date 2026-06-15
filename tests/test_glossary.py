@@ -413,6 +413,44 @@ class TestEmitGlossaryMd:
         content = glossary_path.read_text()
         assert "![Illustrated Term](.assets/page_14_picture_0.png)" in content
 
+    def test_empty_glossary_removes_stale_glossary_file(self, tmp_path):
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.cache.db import CacheDB
+        from pdf_to_wiki.config import WikiConfig
+        from pdf_to_wiki.models import PdfSource
+        from pdf_to_wiki.repair.extract_glossary import emit_glossary_md
+
+        cache_dir = tmp_path / "cache"
+        artifact_dir = cache_dir / "artifacts"
+        output_dir = tmp_path / "output"
+        artifact_dir.mkdir(parents=True)
+        output_dir.mkdir()
+        config = WikiConfig(
+            output_dir=str(output_dir),
+            cache_db_path=str(cache_dir / "cache.db"),
+            artifact_dir=str(artifact_dir),
+        )
+        stale = output_dir / "books" / "book" / "glossary.md"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("# Stale Glossary\n", encoding="utf-8")
+
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json("abc123", "glossary", [])
+        db = CacheDB(config.resolved_cache_db_path())
+        db.upsert_pdf_source(PdfSource(
+            source_id="book",
+            path="/tmp/book.pdf",
+            sha256="abc123",
+            title="Test Book",
+            page_count=50,
+        ), registered_at="2025-01-01T00:00:00Z")
+        db.close()
+
+        result = emit_glossary_md("book", config)
+
+        assert str(result) == "."
+        assert not stale.exists()
+
 
 class TestGlossaryEntry:
     """Tests for GlossaryEntry data structure."""

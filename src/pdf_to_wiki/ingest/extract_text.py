@@ -112,29 +112,7 @@ def extract_text(
     if engine_name == "marker":
         extracted = _extract_with_marker(source, tree, engine_instance, config)
     else:
-        page_range_cache: dict[tuple[int, int], str] = {}
-
-        extracted = {}
-        for section_id, node in tree.nodes.items():
-            # Clip parent sections to only include pages before first child
-            end_page = node.pdf_page_end
-            if node.children:
-                first_child_start = min(
-                    tree.nodes[cid].pdf_page_start for cid in node.children
-                )
-                end_page = min(end_page, max(first_child_start - 1, node.pdf_page_start))
-
-            cache_key = (node.pdf_page_start, end_page)
-            if cache_key not in page_range_cache:
-                page_range_cache[cache_key] = engine_instance.extract_page_range(
-                    source.path, node.pdf_page_start, end_page
-                )
-            text = page_range_cache[cache_key]
-            extracted[section_id] = text
-
-        # Trim same-page sibling sections after extraction rather than
-        # re-extracting the same page range once per sibling heading.
-        extracted = _split_overlapping_sections(extracted, tree)
+        extracted = _extract_with_page_engine(source, tree, engine_instance)
 
     # Extract images from PDF and rewrite references
     image_map = _extract_images(source, config)
@@ -171,6 +149,40 @@ def extract_text(
     return extracted
 
 
+def _extract_with_page_engine(
+    source,
+    tree: SectionTree,
+    engine_instance,
+    section_ids: list[str] | None = None,
+) -> dict[str, str]:
+    """Extract text by page range with a deterministic page engine."""
+    page_range_cache: dict[tuple[int, int], str] = {}
+    section_ids = section_ids or list(tree.nodes)
+
+    extracted = {}
+    for section_id in section_ids:
+        node = tree.nodes[section_id]
+        # Clip parent sections to only include pages before first child
+        end_page = node.pdf_page_end
+        if node.children:
+            first_child_start = min(
+                tree.nodes[cid].pdf_page_start for cid in node.children
+            )
+            end_page = min(end_page, max(first_child_start - 1, node.pdf_page_start))
+
+        cache_key = (node.pdf_page_start, end_page)
+        if cache_key not in page_range_cache:
+            page_range_cache[cache_key] = engine_instance.extract_page_range(
+                source.path, node.pdf_page_start, end_page
+            )
+        text = page_range_cache[cache_key]
+        extracted[section_id] = text
+
+    # Trim same-page sibling sections after extraction rather than
+    # re-extracting the same page range once per sibling heading.
+    return _split_overlapping_sections(extracted, tree)
+
+
 def _extract_with_marker(source, tree: SectionTree, engine, config: WikiConfig) -> dict[str, str]:
     """Extract text using Marker with a full-PDF-then-split strategy.
 
@@ -198,7 +210,39 @@ def _extract_with_marker(source, tree: SectionTree, engine, config: WikiConfig) 
 
     if full_md is None:
         logger.info("Running Marker full-PDF conversion (one-time, cached after)...")
-        full_md = engine.extract_full_pdf(source.path)
+        try:
+            full_md = engine.extract_full_pdf(source.path)
+        except (ImportError, ModuleNotFoundError) as exc:
+            cached_extracted = artifacts.load_json(source.sha256, "extract_text")
+            from pdf_to_wiki.extract import get_engine
+
+            pymupdf = get_engine("pymupdf", config)
+            if cached_extracted:
+                extracted = {
+                    section_id: cached_extracted[section_id]
+                    for section_id in tree.nodes
+                    if section_id in cached_extracted
+                }
+                missing = [
+                    section_id
+                    for section_id in tree.nodes
+                    if section_id not in extracted
+                ]
+                if extracted:
+                    logger.warning(
+                        "Marker is unavailable; reusing cached extract_text for "
+                        f"{len(extracted)}/{len(tree.nodes)} sections in {source.source_id} "
+                        f"and filling {len(missing)} missing section(s) with PyMuPDF: {exc}"
+                    )
+                    if missing:
+                        extracted.update(_extract_with_page_engine(source, tree, pymupdf, missing))
+                    return _split_overlapping_sections(extracted, tree)
+
+            logger.warning(
+                "Marker is unavailable and no cached extract_text sections match "
+                f"{source.source_id}; falling back to PyMuPDF: {exc}"
+            )
+            return _extract_with_page_engine(source, tree, pymupdf)
 
         # Cache the raw markdown for reuse
         artifacts.save_text(source.sha256, "marker_full_md", full_md, suffix=".md")
@@ -305,10 +349,58 @@ def _split_overlapping_sections(
     """
     import re
 
+    def collapse_spaced_letter_runs(line: str) -> str:
+        words = line.split()
+        collapsed: list[str] = []
+        run: list[str] = []
+        for word in words:
+            if len(word) == 1 and word.isalpha():
+                run.append(word)
+                continue
+            if run:
+                collapsed.append("".join(run) if len(run) >= 2 else run[0])
+                run = []
+            collapsed.append(word)
+        if run:
+            collapsed.append("".join(run) if len(run) >= 2 else run[0])
+        return " ".join(collapsed)
+
+    def merge_split_word_letter_fragments(line: str) -> str:
+        words = line.split()
+        merged: list[str] = []
+        i = 0
+        while i < len(words):
+            if i + 2 < len(words) and looks_like_split_word_triplet(
+                words[i], words[i + 1], words[i + 2]
+            ):
+                merged.append(f"{words[i]}{words[i + 1]}{words[i + 2]}")
+                i += 3
+                continue
+            merged.append(words[i])
+            i += 1
+        return " ".join(merged)
+
+    def letters(word: str) -> str:
+        return "".join(char for char in word if char.isalpha())
+
+    def looks_like_split_word_triplet(left: str, middle: str, right: str) -> bool:
+        left_letters = letters(left)
+        middle_letters = letters(middle)
+        right_letters = letters(right)
+        if not left_letters or not right_letters or len(middle_letters) != 1:
+            return False
+        if middle_letters.casefold() in {"i", "v", "x"}:
+            return False
+        return len(left_letters) <= 5 and len(right_letters) <= 5
+
     def normalize_heading(line: str) -> str:
         line = line.strip()
         line = re.sub(r"<[^>]+>", "", line)
         line = re.sub(r"^#{1,6}\s*", "", line)
+        line = collapse_spaced_letter_runs(line)
+        line = merge_split_word_letter_fragments(line)
+        line = re.sub(r"\s*/\s*", "/", line)
+        line = line.replace("\ufffc", "")
         line = re.sub(r"[*_`\[\]():]", "", line)
         line = line.replace("\u00ad", "")
         if any(dash in line for dash in "-‐‑‒–—"):
@@ -318,18 +410,34 @@ def _split_overlapping_sections(
         line = line.strip().rstrip(".,;:!?")
         return line.casefold()
 
+    def compact_heading(line: str) -> str:
+        return re.sub(r"\s+", "", line)
+
+    def headings_match(candidate: str, target: str, compact_target: str) -> bool:
+        normalized = normalize_heading(candidate)
+        return normalized == target or compact_heading(normalized) == compact_target
+
     def find_heading_matches(text: str, title: str) -> list[tuple[int, int]]:
         target = normalize_heading(title)
         if not target:
             return []
+        compact_target = compact_heading(target)
 
         matches: list[tuple[int, int]] = []
         offset = 0
+        lines: list[tuple[str, int, int]] = []
         for line in text.splitlines(keepends=True):
-            line_text = line.rstrip("\r\n")
-            if normalize_heading(line_text) == target:
-                matches.append((offset, offset + len(line)))
+            lines.append((line.rstrip("\r\n"), offset, offset + len(line)))
             offset += len(line)
+        for index, (line_text, line_start, _) in enumerate(lines):
+            for window_size in range(1, 4):
+                window = lines[index : index + window_size]
+                if len(window) != window_size:
+                    continue
+                candidate = " ".join(item[0] for item in window)
+                if headings_match(candidate, target, compact_target):
+                    matches.append((line_start, window[-1][2]))
+                    break
         return matches
 
     # Group siblings by canonical tree order.
@@ -361,6 +469,24 @@ def _split_overlapping_sections(
             if later_same_page:
                 following_same_page[section_id] = later_same_page
 
+    # Parent sections that share a page with their first child often contain
+    # the whole child list when the extractor cannot isolate an introduction.
+    # Trim those parents to the text before the first same-page child.
+    for section_id, node in tree.nodes.items():
+        same_page_children = [
+            child_id
+            for child_id in node.children
+            if tree.nodes[child_id].pdf_page_start == node.pdf_page_start
+        ]
+        if not same_page_children:
+            continue
+        needs_trim.add(section_id)
+        existing = following_same_page.setdefault(section_id, [])
+        for child_id in same_page_children:
+            needs_trim.add(child_id)
+            if child_id not in existing:
+                existing.append(child_id)
+
     if not needs_trim:
         return extracted
 
@@ -372,10 +498,13 @@ def _split_overlapping_sections(
         node = tree.nodes[section_id]
 
         matches = find_heading_matches(text, node.title)
-        if not matches:
+        if matches:
+            start, start_line_end = matches[0]
+        elif node.children:
+            start, start_line_end = 0, 0
+        else:
             continue
 
-        start, start_line_end = matches[0]
         end = len(text)
 
         for later_id in following_same_page.get(section_id, []):
@@ -389,7 +518,7 @@ def _split_overlapping_sections(
                 end = min(end, later_matches[0][0])
 
         trimmed_text = text[start:end].strip()
-        if trimmed_text and trimmed_text != text.strip():
+        if trimmed_text != text.strip() and (trimmed_text or node.children):
             extracted[section_id] = trimmed_text
             trimmed += 1
             logger.debug(

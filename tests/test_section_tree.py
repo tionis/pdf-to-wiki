@@ -124,6 +124,28 @@ class TestBuildSectionTree:
         sub_a1 = tree.nodes[sec_a.children[0]]
         assert sub_a1.parent_id == sec_a.section_id
 
+    def test_duplicate_sibling_titles_get_unique_slugs(self, tmp_path: Path, config: WikiConfig):
+        pdf_path = tmp_path / "book.pdf"
+        toc = [
+            [1, "The New Gods", 1],
+            [1, "The New Gods", 2],
+            [2, "Media", 2],
+            [2, "Media", 3],
+        ]
+        create_test_pdf(pdf_path, num_pages=5, toc_entries=toc)
+
+        register_pdf(str(pdf_path), config)
+        extract_toc("book", config)
+        extract_page_labels("book", config)
+
+        tree = build_section_tree("book", config)
+
+        assert len(tree.root_ids) == 2
+        assert tree.root_ids[0] == "book/the-new-gods"
+        assert tree.root_ids[1] == "book/the-new-gods-2"
+        second_root = tree.nodes[tree.root_ids[1]]
+        assert second_root.children == ["book/the-new-gods-2/media", "book/the-new-gods-2/media-2"]
+
     def test_tree_caches(self, tmp_path: Path, config: WikiConfig):
         pdf_path = tmp_path / "book.pdf"
         toc = [[1, "Chapter 1", 1]]

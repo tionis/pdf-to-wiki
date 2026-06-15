@@ -22,10 +22,10 @@ After emission, the **repair pipeline** can re-emit with OCR repair, bullet norm
 ### Stage Details
 
 1. **Register** — Fingerprint the PDF (SHA-256), extract basic metadata (title, page count), derive `source_id`, persist `PdfSource` in SQLite and as JSON artifact.
-2. **TOC Extract** — Extract the PDF's embedded bookmarks/outline via PyMuPDF. Normalize page numbers to 0-based. When a PDF has no embedded bookmarks, fall back to font-size heading detection (`_synthesize_toc_from_headings()`). Persist as JSON artifact.
+2. **TOC Extract** — Extract the PDF's embedded bookmarks/outline via PyMuPDF. Normalize page numbers to 0-based. When a PDF has no embedded bookmarks, fall back to geometry-aware font-size heading detection (`_synthesize_toc_from_headings()`). Persist as JSON artifact.
 3. **Page Labels Extract** — Extract printed page labels (Roman numerals, Arabic numbers) via pypdf's `page_labels` property. Fall back to 1-indexed numeric labels if no `/PageLabels` dict. Persist as JSON artifact.
-4. **Section Tree** — Build a canonical tree of `SectionNode` objects from the TOC + page labels. Compute page ranges, parent-child relationships, section IDs. **Single-root unwrapping**: if the tree has one root matching `source_id`, promote its children and deduplicate slugs. **Parent clipping**: parent sections only include pages before their first child's start page. Persist as JSON artifact.
-5. **Extract Text** — Extract text content using a pluggable extraction engine. **Marker** (default): ML-powered, produces clean Markdown with columns/tables/bold-italic. Full-PDF conversion cached as `marker_full_md.md`, then split by headings with sub-heading absorption. **PyMuPDF** (fallback): deterministic, column-aware with header/footer removal, font-size-based heading detection for mid-page sections. Sections without heading matches fall back to PyMuPDF per-page extraction. Persist as JSON artifact.
+4. **Section Tree** — Build a canonical tree of `SectionNode` objects from the TOC + page labels. Compute page ranges, parent-child relationships, section IDs. **Single-root unwrapping**: if the tree has one root matching `source_id`, promote its children and deduplicate slugs. Duplicate sibling titles receive stable `-2`, `-3`, ... slug suffixes instead of overwriting earlier siblings. **Parent clipping**: parent sections only include pages before their first child's start page. Persist as JSON artifact.
+5. **Extract Text** — Extract text content using a pluggable extraction engine. **Marker** (default): ML-powered, produces clean Markdown with columns/tables/bold-italic. Full-PDF conversion cached as `marker_full_md.md`, then split by headings with sub-heading absorption. If Marker is unavailable but cached `extract_text` exists, matching section IDs are reused and missing IDs are filled with PyMuPDF. **PyMuPDF** (fallback): deterministic, column-aware with header/footer removal, font-size-based heading detection for mid-page sections. Sections without heading matches fall back to PyMuPDF per-page extraction. Persist as JSON artifact.
 6. **Emit Notes** — Generate Markdown files from the section tree. Each section with children becomes a directory with `index.md`; leaf sections become individual `.md` files. YAML frontmatter includes source_pdf (portable: `filename.pdf (sha256:hash)`), page ranges, printed labels. Relative Markdown links between sections. Image references rewritten to note-relative `.assets/` paths. Stale file cleanup on re-emission. Persist an emit manifest.
 
 ### Repair Pipeline (post-emission)
@@ -55,7 +55,7 @@ The `validate` command checks the emitted wiki for issues:
 
 ### No-TOC Fallback
 
-When a PDF has no embedded bookmarks, `extract_toc()` automatically falls back to font-size heading detection via `_synthesize_toc_from_headings()`. This scans the PDF for text spans with font sizes significantly larger than body text and creates synthetic TOC entries with estimated heading levels (≥2.0× body → L1, ≥1.5× → L2, ≥1.3× → L3).
+When a PDF has no embedded bookmarks, `extract_toc()` automatically falls back to geometry-aware font-size heading detection via `_synthesize_toc_from_headings()`. This uses document-wide and page-local body font sizes so large prose pages do not explode into synthetic headings. Candidate lines keep their PDF coordinates: duplicate overlay text is removed, same-baseline fragments are merged, wrapped headings are merged only when visually adjacent, bottom running footers are ignored, and early table-of-contents rows such as `INTRODUCTION 5` are rejected. Heading levels are estimated from relative font size (≥2.0× body → L1, ≥1.5× → L2, otherwise L3).
 
 ## Extraction Engine Architecture
 
@@ -91,6 +91,10 @@ Engines are registered via `@register_engine("name")` decorator and instantiated
 - Performance: ~0.1s/page (no ML models)
 - Table detection: `config.extract_tables = true` (default) — detects tables via `find_tables()` and replaces flattened text in-place with Markdown pipe tables using block bounding box matching.
 
+### Same-Page Boundary Trimming
+
+After extraction, `_split_overlapping_sections()` trims sections that share a start page with siblings or children. It starts each affected section at its own heading and stops before the next same-page sibling/child heading. Parent sections with same-page children keep only text before the first child; if no standalone text remains, emission turns the parent into a child-link index. Heading matching tolerates common PDF/OCR variants: spaced dashes, slash spacing, spaced letter runs, split accented words, object-replacement glyphs, compact spacing differences, and headings split across up to three adjacent lines.
+
 ### Engine Selection
 
 - Config: `extract.engine = "marker"` (default), `"pymupdf"`, or `"docling"`
@@ -113,6 +117,7 @@ Engines are registered via `@register_engine("name")` decorator and instantiated
 2. Split Markdown by headings with sub-heading absorption → per-section content
 3. Sections without heading matches → PyMuPDF fallback
 4. On re-run, cached `marker_full_md.md` is reused (no re-conversion)
+5. If Marker cannot be imported in a local rebuild, cached per-section `extract_text` is reused for section IDs that still exist; only missing section IDs fall back to PyMuPDF.
 
 ### Image Pipeline
 

@@ -190,6 +190,187 @@ class TestExtractText:
         assert "Beta" not in result[f"{source.source_id}/alpha"]
         assert "beta text" in result[f"{source.source_id}/beta"]
 
+    def test_marker_unavailable_reuses_complete_cached_extract(
+        self,
+        tmp_path: Path,
+        config: WikiConfig,
+        monkeypatch,
+    ):
+        """If Marker is unavailable, complete cached section text is reused."""
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.extract.marker_engine import MarkerEngine
+        from pdf_to_wiki.ingest.extract_text import _extract_with_marker
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        pdf_path = tmp_path / "book.pdf"
+        create_test_pdf(pdf_path, num_pages=1)
+        source = register_pdf(str(pdf_path), config)
+        tree = SectionTree(
+            source_id=source.source_id,
+            root_ids=[f"{source.source_id}/alpha"],
+            nodes={
+                f"{source.source_id}/alpha": SectionNode(
+                    section_id=f"{source.source_id}/alpha",
+                    source_id=source.source_id,
+                    title="Alpha",
+                    slug="alpha",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source.sha256, "extract_text", {
+            f"{source.source_id}/alpha": "Alpha\nCached body.",
+        })
+
+        engine = MarkerEngine(config)
+        monkeypatch.setattr(
+            engine,
+            "extract_full_pdf",
+            lambda _path: (_ for _ in ()).throw(ModuleNotFoundError("marker")),
+        )
+
+        result = _extract_with_marker(source, tree, engine, config)
+
+        assert result[f"{source.source_id}/alpha"] == "Alpha\nCached body."
+
+    def test_marker_unavailable_incomplete_cache_falls_back_to_pymupdf(
+        self,
+        tmp_path: Path,
+        config: WikiConfig,
+        monkeypatch,
+    ):
+        """If cached section keys do not match the current tree, use PyMuPDF."""
+        import pdf_to_wiki.extract
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.extract.marker_engine import MarkerEngine
+        from pdf_to_wiki.ingest.extract_text import _extract_with_marker
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        pdf_path = tmp_path / "book.pdf"
+        create_test_pdf(pdf_path, num_pages=1)
+        source = register_pdf(str(pdf_path), config)
+        tree = SectionTree(
+            source_id=source.source_id,
+            root_ids=[f"{source.source_id}/alpha"],
+            nodes={
+                f"{source.source_id}/alpha": SectionNode(
+                    section_id=f"{source.source_id}/alpha",
+                    source_id=source.source_id,
+                    title="Alpha",
+                    slug="alpha",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source.sha256, "extract_text", {
+            f"{source.source_id}/old-alpha": "Old cached body.",
+        })
+
+        class FakePyMuPDF:
+            calls: list[tuple[int, int]] = []
+
+            def extract_page_range(self, _pdf_path, start_page, end_page):
+                self.calls.append((start_page, end_page))
+                return "Alpha\nPyMuPDF body."
+
+        fake_pymupdf = FakePyMuPDF()
+
+        def fake_get_engine(name, _config):
+            assert name == "pymupdf"
+            return fake_pymupdf
+
+        monkeypatch.setattr(pdf_to_wiki.extract, "get_engine", fake_get_engine)
+        engine = MarkerEngine(config)
+        monkeypatch.setattr(
+            engine,
+            "extract_full_pdf",
+            lambda _path: (_ for _ in ()).throw(ModuleNotFoundError("marker")),
+        )
+
+        result = _extract_with_marker(source, tree, engine, config)
+
+        assert fake_pymupdf.calls == [(0, 0)]
+        assert "PyMuPDF body" in result[f"{source.source_id}/alpha"]
+
+    def test_marker_unavailable_partially_reuses_cached_extract(
+        self,
+        tmp_path: Path,
+        config: WikiConfig,
+        monkeypatch,
+    ):
+        """When tree IDs partially changed, only missing sections use PyMuPDF."""
+        import pdf_to_wiki.extract
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.extract.marker_engine import MarkerEngine
+        from pdf_to_wiki.ingest.extract_text import _extract_with_marker
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        pdf_path = tmp_path / "book.pdf"
+        create_test_pdf(pdf_path, num_pages=1)
+        source = register_pdf(str(pdf_path), config)
+        tree = SectionTree(
+            source_id=source.source_id,
+            root_ids=[f"{source.source_id}/alpha", f"{source.source_id}/beta"],
+            nodes={
+                f"{source.source_id}/alpha": SectionNode(
+                    section_id=f"{source.source_id}/alpha",
+                    source_id=source.source_id,
+                    title="Alpha",
+                    slug="alpha",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                f"{source.source_id}/beta": SectionNode(
+                    section_id=f"{source.source_id}/beta",
+                    source_id=source.source_id,
+                    title="Beta",
+                    slug="beta",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source.sha256, "extract_text", {
+            f"{source.source_id}/alpha": "Alpha\nCached body.",
+            f"{source.source_id}/old-beta": "Old beta body.",
+        })
+
+        class FakePyMuPDF:
+            calls: list[tuple[int, int]] = []
+
+            def extract_page_range(self, _pdf_path, start_page, end_page):
+                self.calls.append((start_page, end_page))
+                return "Beta\nFallback body."
+
+        fake_pymupdf = FakePyMuPDF()
+
+        def fake_get_engine(name, _config):
+            assert name == "pymupdf"
+            return fake_pymupdf
+
+        monkeypatch.setattr(pdf_to_wiki.extract, "get_engine", fake_get_engine)
+        engine = MarkerEngine(config)
+        monkeypatch.setattr(
+            engine,
+            "extract_full_pdf",
+            lambda _path: (_ for _ in ()).throw(ModuleNotFoundError("marker")),
+        )
+
+        result = _extract_with_marker(source, tree, engine, config)
+
+        assert fake_pymupdf.calls == [(0, 0)]
+        assert "Cached body" in result[f"{source.source_id}/alpha"]
+        assert "Fallback body" in result[f"{source.source_id}/beta"]
+
     def test_non_marker_extraction_reuses_same_page_sibling_ranges(
         self,
         tmp_path: Path,
@@ -478,6 +659,382 @@ class TestExtractText:
         assert "Previous entry" not in result["book/one-flower-esports"]
         assert "PRILEP" not in result["book/one-flower-esports"]
         assert result["book/prileps-covenant"].startswith("PRILEP")
+
+    def test_same_page_sibling_trim_normalizes_slash_spacing(self):
+        """Boundary trimming should match TOC slashes to extracted spaced slashes."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/creatures"],
+            nodes={
+                "book/creatures": SectionNode(
+                    section_id="book/creatures",
+                    source_id="book",
+                    title="Creatures",
+                    slug="creatures",
+                    level=1,
+                    children=["book/aitu-qaitu", "book/aluxo-ob"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/aitu-qaitu": SectionNode(
+                    section_id="book/aitu-qaitu",
+                    source_id="book",
+                    title="AITU/QAITU (••••)",
+                    slug="aitu-qaitu",
+                    level=2,
+                    parent_id="book/creatures",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/aluxo-ob": SectionNode(
+                    section_id="book/aluxo-ob",
+                    source_id="book",
+                    title="Aluxo’Ob (••)",
+                    slug="aluxo-ob",
+                    level=2,
+                    parent_id="book/creatures",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "Previous entry.\n\nAITU / QAITU (••••)\nGhost body.\n\nALUXO’OB (••)\nLuck body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/aitu-qaitu": page_text,
+                "book/aluxo-ob": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/aitu-qaitu"].startswith("AITU / QAITU")
+        assert "Previous entry" not in result["book/aitu-qaitu"]
+        assert "ALUXO" not in result["book/aitu-qaitu"]
+        assert result["book/aluxo-ob"].startswith("ALUXO")
+
+    def test_same_page_sibling_trim_normalizes_spaced_letter_headings(self):
+        """Boundary trimming should match headings extracted as separated letters."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/guides"],
+            nodes={
+                "book/guides": SectionNode(
+                    section_id="book/guides",
+                    source_id="book",
+                    title="Guides",
+                    slug="guides",
+                    level=1,
+                    children=["book/e-gu-n", "book/ek-chuaj"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/e-gu-n": SectionNode(
+                    section_id="book/e-gu-n",
+                    source_id="book",
+                    title="Égún (••••)",
+                    slug="e-gu-n",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/ek-chuaj": SectionNode(
+                    section_id="book/ek-chuaj",
+                    source_id="book",
+                    title="Ek Chuaj (•••)",
+                    slug="ek-chuaj",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "Previous guide.\n\nÉ G Ú N (••••)\nAncestor body.\n\nEK CHUAJ (•••)\nMerchant body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/e-gu-n": page_text,
+                "book/ek-chuaj": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/e-gu-n"].startswith("É G Ú N")
+        assert "Previous guide" not in result["book/e-gu-n"]
+        assert "EK CHUAJ" not in result["book/e-gu-n"]
+        assert result["book/ek-chuaj"].startswith("EK CHUAJ")
+
+    def test_same_page_sibling_trim_normalizes_split_accented_words(self):
+        """Boundary trimming should match words split around accented letters."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/guides"],
+            nodes={
+                "book/guides": SectionNode(
+                    section_id="book/guides",
+                    source_id="book",
+                    title="Guides",
+                    slug="guides",
+                    level=1,
+                    children=["book/crow", "book/demigod"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/crow": SectionNode(
+                    section_id="book/crow",
+                    source_id="book",
+                    title="Crow Of The Morrígan (•••)",
+                    slug="crow",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/demigod": SectionNode(
+                    section_id="book/demigod",
+                    source_id="book",
+                    title="Demigod Of Confucius (••••)",
+                    slug="demigod",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = (
+            "Previous guide.\n\n"
+            "CROW OF THE MORR Í GAN (•••)\nCrow body.\n\n"
+            "DEMIGOD OF CONFUCIUS (••••)\nNext body."
+        )
+
+        result = _split_overlapping_sections(
+            {
+                "book/crow": page_text,
+                "book/demigod": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/crow"].startswith("CROW OF THE MORR")
+        assert "Previous guide" not in result["book/crow"]
+        assert "DEMIGOD" not in result["book/crow"]
+        assert result["book/demigod"].startswith("DEMIGOD")
+
+    def test_same_page_sibling_trim_matches_multiline_headings(self):
+        """Boundary trimming should match headings split over adjacent lines."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/guides"],
+            nodes={
+                "book/guides": SectionNode(
+                    section_id="book/guides",
+                    source_id="book",
+                    title="Guides",
+                    slug="guides",
+                    level=1,
+                    children=["book/ghosts", "book/grigori"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/ghosts": SectionNode(
+                    section_id="book/ghosts",
+                    source_id="book",
+                    title="Ghosts Of The Children Of Dragons (••)",
+                    slug="ghosts",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/grigori": SectionNode(
+                    section_id="book/grigori",
+                    source_id="book",
+                    title="Grigori Rasputin (•••)",
+                    slug="grigori",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = (
+            "Previous guide.\n\n"
+            "GHOSTS OF THE\nCHILDREN OF DRAGONS (••)\nGhost body.\n\n"
+            "GRIGORI RASPUTIN (•••)\nNext body."
+        )
+
+        result = _split_overlapping_sections(
+            {
+                "book/ghosts": page_text,
+                "book/grigori": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/ghosts"].startswith("GHOSTS OF THE")
+        assert "Previous guide" not in result["book/ghosts"]
+        assert "GRIGORI" not in result["book/ghosts"]
+        assert result["book/grigori"].startswith("GRIGORI")
+
+    def test_same_page_sibling_trim_compacts_missing_glyph_headings(self):
+        """Boundary trimming should tolerate object replacement glyphs in titles."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/guides"],
+            nodes={
+                "book/guides": SectionNode(
+                    section_id="book/guides",
+                    source_id="book",
+                    title="Guides",
+                    slug="guides",
+                    level=1,
+                    children=["book/h-kuturi", "book/hecate"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/h-kuturi": SectionNode(
+                    section_id="book/h-kuturi",
+                    source_id="book",
+                    title="H\ufffckuturi (••••)",
+                    slug="h-kuturi",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/hecate": SectionNode(
+                    section_id="book/hecate",
+                    source_id="book",
+                    title="Hecate (•••••)",
+                    slug="hecate",
+                    level=2,
+                    parent_id="book/guides",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "Previous guide.\n\nH   KUTURI (••••)\nForest body.\n\nHECATE (•••••)\nNext body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/h-kuturi": page_text,
+                "book/hecate": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/h-kuturi"].startswith("H   KUTURI")
+        assert "Previous guide" not in result["book/h-kuturi"]
+        assert "HECATE" not in result["book/h-kuturi"]
+        assert result["book/hecate"].startswith("HECATE")
+
+    def test_same_page_parent_trim_keeps_intro_before_child(self):
+        """A parent sharing a page with a child should keep only its intro."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/parent"],
+            nodes={
+                "book/parent": SectionNode(
+                    section_id="book/parent",
+                    source_id="book",
+                    title="Parent",
+                    slug="parent",
+                    level=1,
+                    children=["book/child"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/child": SectionNode(
+                    section_id="book/child",
+                    source_id="book",
+                    title="Child",
+                    slug="child",
+                    level=2,
+                    parent_id="book/parent",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "Parent intro.\n\nCHILD\nChild body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/parent": page_text,
+                "book/child": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/parent"] == "Parent intro."
+        assert result["book/child"].startswith("CHILD")
+
+    def test_same_page_parent_trim_can_empty_duplicate_category(self):
+        """A category parent with no intro should be emptied for child-list rendering."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/flight"],
+            nodes={
+                "book/flight": SectionNode(
+                    section_id="book/flight",
+                    source_id="book",
+                    title="Flight",
+                    slug="flight",
+                    level=1,
+                    children=["book/flight/acrobatic-flight"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/flight/acrobatic-flight": SectionNode(
+                    section_id="book/flight/acrobatic-flight",
+                    source_id="book",
+                    title="Acrobatic Flight",
+                    slug="acrobatic-flight",
+                    level=2,
+                    parent_id="book/flight",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "ACROBATIC FLIGHT\nFlight body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/flight": page_text,
+                "book/flight/acrobatic-flight": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/flight"] == ""
+        assert result["book/flight/acrobatic-flight"].startswith("ACROBATIC FLIGHT")
 
 class TestSplitMarkdownByHeadings:
     """Tests for the split_markdown_by_headings function."""

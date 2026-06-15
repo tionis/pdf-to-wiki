@@ -488,8 +488,14 @@ def emit_glossary_md(source_id: str, config: "WikiConfig") -> "Path":  # noqa: F
 
     artifacts = ArtifactStore(config.resolved_artifact_dir())
     glossary_data = artifacts.load_json(content_key, "glossary")
+    output_dir = config.resolved_output_dir()
+    books_dir = config.books_dir
+    glossary_path = output_dir / books_dir / source_id / "glossary.md"
 
     if not glossary_data:
+        if glossary_path.exists():
+            glossary_path.unlink()
+            logger.info(f"Removed stale glossary: {glossary_path}")
         logger.warning(f"No glossary data for {source_id}. Run 'glossary' command first.")
         return Path("")
 
@@ -502,9 +508,6 @@ def emit_glossary_md(source_id: str, config: "WikiConfig") -> "Path":  # noqa: F
         from pdf_to_wiki.models import SectionTree
         tree = SectionTree(**tree_data)
 
-    output_dir = config.resolved_output_dir()
-    books_dir = config.books_dir
-    glossary_path = output_dir / books_dir / source_id / "glossary.md"
     glossary_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Build the glossary content
