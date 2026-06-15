@@ -354,6 +354,34 @@ def validate(ctx: click.Context, source_id: str | None, validate_all_flag: bool)
         raise SystemExit(1)
 
 
+@main.command(name="audit")
+@click.argument("source_id", required=False)
+@click.option("--all", "audit_all_flag", is_flag=True, help="Audit all registered PDFs")
+@click.option("--tiny-leaf-min", default=80, type=int, help="Minimum body chars for a leaf note")
+@click.pass_context
+def audit(ctx: click.Context, source_id: str | None, audit_all_flag: bool, tiny_leaf_min: int) -> None:
+    """Audit emitted wiki quality beyond broken-link validation."""
+    from pdf_to_wiki.emit.audit import audit_wiki, audit_all as a_all
+
+    cfg = ctx.obj["config"]
+
+    if audit_all_flag:
+        reports = a_all(cfg, tiny_leaf_min_chars=tiny_leaf_min)
+        for sid, report in reports.items():
+            click.echo(report.summary())
+            click.echo()
+        if any(report.issue_count for report in reports.values()):
+            raise SystemExit(1)
+    elif source_id:
+        report = audit_wiki(source_id, cfg, tiny_leaf_min_chars=tiny_leaf_min)
+        click.echo(report.summary())
+        if report.issue_count:
+            raise SystemExit(1)
+    else:
+        click.echo("Provide a source_id or use --all", err=True)
+        raise SystemExit(1)
+
+
 @main.command(name="diagnose")
 @click.argument("source_id")
 @click.option("--pages", default=None, help="Page range to diagnose (e.g., '1-10')")

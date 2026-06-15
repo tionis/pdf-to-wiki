@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**317 tests passing.**
+**344 tests passing.**
 
 ---
 
@@ -109,11 +109,12 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] Glossary wired into `build` pipeline (`--glossary` flag, auto-enabled for Marker/Docling engines)
 - [x] PyMuPDF table extraction wiring (`config.extract_tables = true`, Tech debt #6 resolved)
 - [x] Entity link injection (`inject_entity_links`, config: `inject_entity_links = true`)
+- [x] Quality audit command (`audit`) for placeholders, tiny notes, heading bleed, suspicious entities
 - [x] BlobForge import (`import-blobforge` CLI, reuse distributed Marker output)
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 317 tests passing
+- [x] 344 tests passing
 
 ---
 
@@ -265,6 +266,30 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-15 — Wiki quality audit and output repair pass, 344 tests
+
+- Cached image maps now repair stale paths when the artifact says `.png` but
+  `.jpeg` or another image extension exists on disk
+- Markdown emission resolves image references to existing `.assets/` filenames,
+  including Marker/BlobForge asset paths and extension mismatches, and removes
+  missing or dangling truncated image references instead of emitting broken links
+- PyMuPDF same-page sibling splitting now trims sections to both their own
+  heading and the next same-page sibling heading, with spaced-dash normalization
+  for titles such as `One-Flower` versus `ONE - FLOWER`
+- Section body H1 headings are demoted so each emitted note has one top-level
+  title while preserving subsections
+- Parent notes without standalone extracted text now emit child section indexes
+  instead of placeholders
+- Unresolved page references render as plain `p. N` / `pp. N-M` text after
+  repair, including spaced and en-dash ranges
+- Glossary extraction rejects multi-line, sentence-like, heading-containing, or
+  overly long terms to prevent paragraph-sized entity pages
+- Entity generation removes stale entity pages that no longer appear in the
+  current glossary, including when a source now has zero glossary entries
+- Added `audit` CLI command for placeholders, tiny leaf notes, multiple H1s,
+  same-page heading bleed, suspicious entities, and validation counts
+- 27 new regression tests
 
 ### 2026-06-13 — Duplicate PDF source alias emission, 317 tests
 

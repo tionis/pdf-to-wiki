@@ -108,8 +108,8 @@ def emit_skeleton(
 
     # Load extracted text if available
     extracted_text: dict[str, str] | None = artifacts.load_json(source.sha256, "extract_text")
-    if extracted_text is not None and cached_source_id != source_id:
-        extracted_text = _remap_extracted_text_source(extracted_text, cached_source_id, source_id)
+    if extracted_text is not None:
+        extracted_text = _remap_extracted_text_to_source(extracted_text, source_id)
     if extracted_text is not None:
         logger.info(f"Loaded extracted text for {len(extracted_text)} sections")
     else:
@@ -142,16 +142,30 @@ def emit_skeleton(
             section_text = repair_text(section_text, tree, current_note_path=rel_path, dingbat_manifest=dingbat_manifest)
         # Rewrite wiki-root-relative image refs to note-relative paths
         if section_text and "assets/" in section_text:
-            section_text = _rewrite_asset_paths(section_text, rel_path, config.books_dir, source_id=tree.source_id, section_title=node.title)
+            section_text = _rewrite_asset_paths(
+                section_text,
+                rel_path,
+                config.books_dir,
+                source_id=tree.source_id,
+                section_title=node.title,
+                output_dir=output_dir,
+            )
         # Inject entity links if glossary is available and feature is enabled
         if entity_terms and section_text and section_text.strip():
             from pdf_to_wiki.emit.entity_pages import inject_entity_links
             section_text = inject_entity_links(section_text, entity_terms, rel_path, config.books_dir, tree.source_id)
-        content = _render_note(node, tree, source.path, source.sha256, section_text)
-        abs_path.write_text(content, encoding="utf-8")
-
         # Update node's markdown_output_path
         node.markdown_output_path = rel_path
+        content = _render_note(
+            node,
+            tree,
+            source.path,
+            source.sha256,
+            section_text,
+            books_dir=config.books_dir,
+        )
+        abs_path.write_text(content, encoding="utf-8")
+
         emit_manifest[section_id] = rel_path
 
         logger.debug(f"Emitted {abs_path}")
@@ -263,6 +277,36 @@ def _remap_extracted_text_source(
         _remap_source_id(section_id, old_source_id, new_source_id) or section_id: text
         for section_id, text in extracted_text.items()
     }
+
+
+def _remap_extracted_text_to_source(
+    extracted_text: dict[str, str],
+    source_id: str,
+) -> dict[str, str]:
+    """Remap extracted-text keys to source_id when they use another alias.
+
+    Identical PDFs share one content-addressed extract_text artifact. The
+    section_tree artifact is rewritten for each emitted alias, so it cannot be
+    used as the authority for the extract_text key prefix. Instead, inspect the
+    extract_text keys directly and rewrite their single source prefix when the
+    requested source_id is absent.
+    """
+    source_prefix = f"{source_id}/"
+    if any(section_id == source_id or section_id.startswith(source_prefix) for section_id in extracted_text):
+        return extracted_text
+
+    prefixes = {
+        section_id.split("/", 1)[0]
+        for section_id in extracted_text
+        if "/" in section_id
+    }
+    if len(prefixes) != 1:
+        return extracted_text
+
+    old_source_id = next(iter(prefixes))
+    if old_source_id == source_id:
+        return extracted_text
+    return _remap_extracted_text_source(extracted_text, old_source_id, source_id)
 
 
 def _filter_sections(
@@ -377,7 +421,14 @@ def _cleanup_stale_files(
         logger.info(f"Cleaned up {removed} stale file{'s' if removed != 1 else ''} from previous emission")
 
 
-def _render_note(node: SectionNode, tree: SectionTree, source_pdf_path: str, source_sha256: str, extracted_text: str = "") -> str:
+def _render_note(
+    node: SectionNode,
+    tree: SectionTree,
+    source_pdf_path: str,
+    source_sha256: str,
+    extracted_text: str = "",
+    books_dir: str = "books",
+) -> str:
     """Render a single Markdown note for a section node.
 
     If extracted_text is non-empty, it is included as the note body.
@@ -417,17 +468,41 @@ def _render_note(node: SectionNode, tree: SectionTree, source_pdf_path: str, sou
     # Title heading (H1)
     heading = f"# {node.title}"
 
-    # Body: use extracted text or placeholder
+    # Body: use extracted text, child links for parent sections, or placeholder
     if extracted_text and extracted_text.strip():
         body = extracted_text.strip()
         # Deduplicate: if the extracted text starts with a heading that
         # matches the section title, remove the duplicate heading.
         # Marker often produces "# *Damage*" when our heading is "# Damage".
         body = _deduplicate_heading(body, node.title)
+        body = _demote_body_h1_headings(body)
+    elif node.children:
+        body = _render_child_section_list(node, tree, books_dir)
     else:
         body = "> Content extraction not yet populated."
 
     return f"{fm_block}\n\n{heading}\n\n{body}\n"
+
+
+def _render_child_section_list(node: SectionNode, tree: SectionTree, books_dir: str) -> str:
+    """Render links to child sections for parent notes with no own body."""
+    from_note_path = node.markdown_output_path or section_note_path(node, tree, books_dir)
+    lines = ["## Sections", ""]
+    for child_id in node.children:
+        child = tree.nodes.get(child_id)
+        if child is None:
+            continue
+        target_path = child.markdown_output_path or section_note_path(child, tree, books_dir)
+        link = relative_markdown_link(from_note_path, target_path, child.title)
+        lines.append(f"- {link}")
+    return "\n".join(lines)
+
+
+def _demote_body_h1_headings(body: str) -> str:
+    """Keep the note title as the only H1; body H1s become H2s."""
+    import re
+
+    return re.sub(r"^#(?!#)\s+", "## ", body, flags=re.MULTILINE)
 
 
 def emit_global_index(config: WikiConfig) -> None:
@@ -562,7 +637,14 @@ def _deduplicate_heading(body: str, section_title: str) -> str:
     return text if text else body
 
 
-def _rewrite_asset_paths(text: str, note_path: str, books_dir: str, source_id: str, section_title: str = "") -> str:
+def _rewrite_asset_paths(
+    text: str,
+    note_path: str,
+    books_dir: str,
+    source_id: str,
+    section_title: str = "",
+    output_dir: Path | None = None,
+) -> str:
     """Rewrite wiki-root-relative asset paths to note-relative paths.
 
     Image references like `![](assets/source_id/img.png)` are wiki-root-relative.
@@ -612,7 +694,9 @@ def _rewrite_asset_paths(text: str, note_path: str, books_dir: str, source_id: s
         # Populate empty alt text with section title for accessibility
         if not alt_text and clean_title:
             alt_text = clean_title
-        # Only rewrite wiki-root-relative paths
+        filename: str | None = None
+
+        # Rewrite wiki-root-relative paths.
         if img_path.startswith("assets/"):
             # Extract just the filename, dropping either:
             #   assets/source_id/page_N_picture_X.png
@@ -621,10 +705,34 @@ def _rewrite_asset_paths(text: str, note_path: str, books_dir: str, source_id: s
             path_parts = PurePosixPath(img_path)
             if len(path_parts.parts) >= 2:
                 filename = path_parts.name
-                return f"![{alt_text}]({prefix}{filename})"
+        else:
+            path_parts = PurePosixPath(img_path)
+            if any(part == ".assets" or part.endswith(".assets") for part in path_parts.parts):
+                filename = path_parts.name
+
+        if filename is not None:
+            if output_dir is not None:
+                from pdf_to_wiki.extract.pdf_images import resolve_asset_filename
+
+                assets_dir = output_dir / books_dir / source_id / ".assets"
+                resolved_filename = resolve_asset_filename(assets_dir, filename)
+                if resolved_filename is None:
+                    return ""
+                filename = resolved_filename
+            return f"![{alt_text}]({prefix}{filename})"
+
         return m.group(0)
 
-    return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _replace, text)
+    rewritten = re.sub(r"!\[([^\]\n]*)\]\(([^)\n]+)\)", _replace, text)
+    # Entity/glossary excerpts can truncate Marker image syntax before the
+    # closing parenthesis. Remove the dangling image token while preserving the
+    # following prose line.
+    dangling_asset_image = re.compile(
+        r'(?m)(?:<span id="page-[^"\n]+"></span>)?\s*'
+        r"!\[[^\]\n]*\]\(\s*"
+        r"(?:(?:\.\./)*\.assets/|assets/)[^\s)\n]*(?=\s*$)"
+    )
+    return dangling_asset_image.sub("", rewritten)
 
 
 def _emit_book_index(

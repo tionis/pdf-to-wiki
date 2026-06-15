@@ -101,6 +101,11 @@ class TestEmdashDefinitions:
         assert len(results) == 1
         assert results[0][0] == "Action"
 
+    def test_term_does_not_cross_newline(self):
+        text = "**A malformed term\nwith a newline —** This should not be extracted."
+        results = _extract_emdash_definitions(text)
+        assert results == []
+
 
 class TestEmdashOutsideDefinitions:
     """Tests for **Term** — definition extraction (em-dash outside bold)."""
@@ -111,6 +116,15 @@ class TestEmdashOutsideDefinitions:
         assert len(results) == 1
         assert results[0][0] == "Initiation Benefits"
         assert "training" in results[0][1]
+
+    def test_outside_emdash_term_does_not_cross_heading(self):
+        text = (
+            "**of the spell. The Imago is the mental representation of the end result of the spell\n\n"
+            "## Improvised Spells\n\n"
+            "improvised magic** — is the most common form."
+        )
+        results = _extract_emdash_outside_definitions(text)
+        assert results == []
 
     def test_skip_structured_fields(self):
         """Structured field labels should be skipped."""
@@ -216,6 +230,24 @@ class TestValidTerm:
 
     def test_numeric_only_term(self):
         assert _is_valid_term("123", "Some definition text.") is False
+
+    def test_sentence_like_term_rejected(self):
+        assert _is_valid_term(
+            "of the spell. The Imago is the mental representation",
+            "A definition long enough to otherwise pass.",
+        ) is False
+
+    def test_too_many_words_rejected(self):
+        assert _is_valid_term(
+            "one two three four five six seven eight nine",
+            "A definition long enough to otherwise pass.",
+        ) is False
+
+    def test_markdown_heading_term_rejected(self):
+        assert _is_valid_term(
+            "Improvised Spells # Heading",
+            "A definition long enough to otherwise pass.",
+        ) is False
 
 
 class TestIsLexiconSection:
@@ -329,6 +361,57 @@ class TestExtractGlossary:
         entries = extract_glossary(text, tree)
         terms = [e.term for e in entries]
         assert terms == ["Apple", "Mango", "Zebra"]
+
+
+class TestEmitGlossaryMd:
+    """Tests for glossary Markdown emission."""
+
+    def test_glossary_definition_rewrites_asset_paths(self, tmp_path):
+        from pdf_to_wiki.cache.artifact_store import ArtifactStore
+        from pdf_to_wiki.cache.db import CacheDB
+        from pdf_to_wiki.config import WikiConfig
+        from pdf_to_wiki.models import PdfSource
+        from pdf_to_wiki.repair.extract_glossary import emit_glossary_md
+
+        cache_dir = tmp_path / "cache"
+        artifact_dir = cache_dir / "artifacts"
+        output_dir = tmp_path / "output"
+        artifact_dir.mkdir(parents=True)
+        output_dir.mkdir()
+        config = WikiConfig(
+            output_dir=str(output_dir),
+            cache_db_path=str(cache_dir / "cache.db"),
+            artifact_dir=str(artifact_dir),
+        )
+
+        assets_dir = output_dir / "books" / "book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_14_picture_0.png").write_bytes(b"png")
+
+        tree = _make_tree("book")
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json("abc123", "section_tree", tree.model_dump())
+        artifacts.save_json("abc123", "glossary", [{
+            "term": "Illustrated Term",
+            "definition": "See ![](assets/_page_12_Picture_99.jpeg) for the example.",
+            "section_id": "book/lexicon",
+            "page": 10,
+            "source_type": "lexicon",
+        }])
+        db = CacheDB(config.resolved_cache_db_path())
+        db.upsert_pdf_source(PdfSource(
+            source_id="book",
+            path="/tmp/book.pdf",
+            sha256="abc123",
+            title="Test Book",
+            page_count=50,
+        ), registered_at="2025-01-01T00:00:00Z")
+        db.close()
+
+        glossary_path = emit_glossary_md("book", config)
+
+        content = glossary_path.read_text()
+        assert "![Illustrated Term](.assets/page_14_picture_0.png)" in content
 
 
 class TestGlossaryEntry:

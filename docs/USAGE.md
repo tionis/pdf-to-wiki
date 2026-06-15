@@ -193,6 +193,29 @@ Returns exit code 1 if any issues are found. The command reports:
 
 Validation automatically runs at the end of `build` unless `--no-validate` is specified.
 
+### `pdf-to-wiki audit`
+
+Audit emitted wiki quality beyond broken-link validation.
+
+```bash
+# Audit a specific book
+pdf-to-wiki audit my-rulebook
+
+# Audit all books
+pdf-to-wiki audit --all
+
+# Adjust the tiny leaf-note threshold
+pdf-to-wiki audit my-rulebook --tiny-leaf-min 120
+```
+
+Returns exit code 1 if any quality issues are found. The command reports:
+- Placeholder notes with no extracted body text
+- Leaf notes with very short body text
+- Files with multiple H1 headings
+- Same-page sibling heading bleed
+- Suspiciously long entity page headings
+- Validation counts for broken links, images, orphan files, and unresolved page refs
+
 ### `pdf-to-wiki glossary`
 
 Extract glossary entries from the text content — game terms and their definitions from lexicon sections and inline bold patterns.

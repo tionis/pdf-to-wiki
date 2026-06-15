@@ -23,6 +23,8 @@ from pdf_to_wiki.logging import get_logger
 
 logger = get_logger(__name__)
 
+_IMAGE_EXTENSIONS = (".png", ".jpeg", ".jpg", ".webp", ".jpx", ".jp2")
+
 
 def extract_pdf_images(
     pdf_path: str,
@@ -83,9 +85,10 @@ def extract_pdf_images(
                 image_map[marker_name] = seen_hashes[content_hash]
                 continue
 
-            # Save as PNG
-            clean_name = f"page_{page_num}_picture_{img_idx}.png"
-            save_path = assets_dir / clean_name
+            # Save as PNG when Pillow can decode the source. If it cannot,
+            # preserve the original image bytes and extension, and make the
+            # image map point at the file that actually exists.
+            save_path = assets_dir / f"page_{page_num}_picture_{img_idx}.png"
 
             # Convert to PNG if needed
             try:
@@ -98,11 +101,15 @@ def extract_pdf_images(
                 save_path = assets_dir / f"page_{page_num}_picture_{img_idx}.{image_ext}"
                 save_path.write_bytes(image_bytes)
             except Exception as e:
-                logger.debug(f"Skipping image {clean_name}: {e}")
-                continue
+                save_path = assets_dir / f"page_{page_num}_picture_{img_idx}.{image_ext}"
+                try:
+                    save_path.write_bytes(image_bytes)
+                except Exception:
+                    logger.debug(f"Skipping image page_{page_num}_picture_{img_idx}: {e}")
+                    continue
 
             # Relative path from wiki root
-            rel_path = f"assets/{source_id}/{clean_name}"
+            rel_path = f"assets/{source_id}/{save_path.name}"
 
             # Map both the Marker filename pattern and variants
             marker_name = f"_page_{page_num}_Picture_{img_idx}.jpeg"
@@ -124,6 +131,87 @@ def extract_pdf_images(
         logger.info(f"No images extracted from {pdf_path}")
 
     return image_map
+
+
+def resolve_asset_filename(assets_dir: Path, filename: str) -> str | None:
+    """Return an existing asset filename matching filename, with fallbacks.
+
+    Cached image maps and BlobForge/PyMuPDF asset imports can disagree on
+    extension (`.png` in the map, `.jpeg` on disk). Marker-style names such as
+    `_page_12_Picture_0.jpeg` may also need normalizing to
+    `page_12_picture_0.jpeg`.
+    """
+    direct = assets_dir / filename
+    if direct.exists():
+        return filename
+
+    candidates: list[str] = []
+    path = Path(filename)
+
+    # Same stem, different common image extension.
+    candidates.extend(f"{path.stem}{ext}" for ext in _IMAGE_EXTENSIONS)
+
+    marker_match = re.match(
+        r"_?page_(\d+)_(?:Picture|Figure|picture|figure)_(\d+)(?:\.[A-Za-z0-9]+)?$",
+        filename,
+    )
+    if marker_match:
+        page_num, img_idx = marker_match.groups()
+        normalized_stem = f"page_{page_num}_picture_{img_idx}"
+        candidates.extend(f"{normalized_stem}{ext}" for ext in _IMAGE_EXTENSIONS)
+        # Last-resort same-page fallback mirrors the extraction-time matching.
+        candidates.extend(sorted(p.name for p in assets_dir.glob(f"page_{page_num}_picture_*")))
+        # Marker and PyMuPDF occasionally disagree on page numbering by a
+        # couple of pages, especially around front matter or inserted art
+        # pages. Prefer the closest extracted asset over leaving a broken
+        # image reference in emitted Markdown.
+        page_index = int(page_num)
+        for offset in (1, -1, 2, -2):
+            nearby_page = page_index + offset
+            if nearby_page < 0:
+                continue
+            candidates.extend(sorted(p.name for p in assets_dir.glob(f"page_{nearby_page}_picture_*")))
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        if (assets_dir / candidate).exists():
+            return candidate
+
+    return None
+
+
+def repair_image_map_paths(
+    image_map: dict[str, str],
+    output_dir: Path,
+    source_id: str,
+    books_dir: str = "books",
+) -> tuple[dict[str, str], bool, int]:
+    """Repair stale image-map paths against files currently in .assets.
+
+    Returns `(repaired_map, all_targets_exist, changed_count)`.
+    """
+    assets_dir = output_dir / books_dir / source_id / ".assets"
+    repaired: dict[str, str] = {}
+    changed = 0
+    missing = 0
+
+    for key, rel_path in image_map.items():
+        filename = Path(rel_path).name
+        resolved = resolve_asset_filename(assets_dir, filename)
+        if resolved is None:
+            missing += 1
+            repaired[key] = rel_path
+            continue
+
+        new_rel_path = f"assets/{source_id}/{resolved}"
+        if new_rel_path != rel_path:
+            changed += 1
+        repaired[key] = new_rel_path
+
+    return repaired, missing == 0, changed
 
 
 def rewrite_image_refs_in_sections(

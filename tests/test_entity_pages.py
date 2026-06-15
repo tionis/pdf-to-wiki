@@ -222,6 +222,29 @@ class TestGenerateEntityPages:
         # Has source link
         assert "Defined in" in content or "lexicon" in content
 
+    def test_entity_definition_rewrites_asset_paths(self, tmp_config, sample_tree):
+        """Entity definitions normalize image paths against emitted assets."""
+        from pdf_to_wiki.emit.entity_pages import generate_entity_pages
+
+        output_dir = tmp_config.resolved_output_dir()
+        assets_dir = output_dir / "books" / "book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_14_picture_0.png").write_bytes(b"png")
+        glossary_data = [{
+            "term": "Illustrated Term",
+            "definition": "See ![](assets/_page_12_Picture_99.jpeg) for the example.",
+            "section_id": "book/lexicon",
+            "page": 10,
+            "source_type": "lexicon",
+        }]
+        _setup_artifacts(tmp_config, "book", sample_tree, glossary_data)
+
+        manifest = generate_entity_pages("book", tmp_config)
+
+        entity_path = output_dir / manifest["Illustrated Term"]
+        content = entity_path.read_text()
+        assert "![Illustrated Term](../.assets/page_14_picture_0.png)" in content
+
     def test_entity_frontmatter(self, tmp_config, sample_tree, sample_glossary_data):
         """Entity pages have proper YAML frontmatter."""
         from pdf_to_wiki.emit.entity_pages import generate_entity_pages
@@ -289,12 +312,42 @@ class TestGenerateEntityPages:
         # Our terms start with A, B, D — should have jump links
         assert "[A](#a)" in content or "[a]" in content.lower()
 
+    def test_stale_entity_pages_removed(self, tmp_config, sample_tree, sample_glossary_data):
+        """Old entity pages not present in the current glossary are removed."""
+        from pdf_to_wiki.emit.entity_pages import generate_entity_pages
+
+        _setup_artifacts(tmp_config, "book", sample_tree, sample_glossary_data[:1])
+        output_dir = tmp_config.resolved_output_dir()
+        stale_path = output_dir / "books" / "book" / "entities" / "stale.md"
+        stale_path.parent.mkdir(parents=True, exist_ok=True)
+        stale_path.write_text("# Stale\n", encoding="utf-8")
+
+        manifest = generate_entity_pages("book", tmp_config, force=True)
+
+        assert "Dice Pool" in manifest
+        assert not stale_path.exists()
+
     def test_no_glossary_data(self, tmp_config):
         """Returns empty dict when no glossary data exists."""
         from pdf_to_wiki.emit.entity_pages import generate_entity_pages
 
         manifest = generate_entity_pages("nonexistent", tmp_config)
         assert manifest == {}
+
+    def test_force_no_glossary_removes_stale_entities(self, tmp_config, sample_tree):
+        """Force generation with empty glossary removes stale entity pages."""
+        from pdf_to_wiki.emit.entity_pages import generate_entity_pages
+
+        _setup_artifacts(tmp_config, "book", sample_tree, [])
+        output_dir = tmp_config.resolved_output_dir()
+        stale_path = output_dir / "books" / "book" / "entities" / "stale.md"
+        stale_path.parent.mkdir(parents=True, exist_ok=True)
+        stale_path.write_text("# Stale\n", encoding="utf-8")
+
+        manifest = generate_entity_pages("book", tmp_config, force=True)
+
+        assert manifest == {}
+        assert not stale_path.exists()
 
     def test_definition_truncation(self, tmp_config, sample_tree):
         """Very long definitions are truncated in entity pages."""

@@ -26,6 +26,7 @@ def rewrite_page_references(
     current_note_path: str | None = None,
     books_dir: str = "books",
     all_trees: dict[str, SectionTree] | None = None,
+    keep_unresolved: bool = True,
 ) -> str:
     """Rewrite {{page-ref:N}} annotations to Markdown relative links.
 
@@ -38,7 +39,8 @@ def rewrite_page_references(
     If no section matches in the current tree, and all_trees is provided,
     search other books' section trees for a match.
 
-    If no section matches anywhere, leave the annotation as-is.
+    If no section matches anywhere, leave the annotation as-is by default,
+    or render it back to plain page text when keep_unresolved=False.
 
     Args:
         text: The Markdown text containing {{page-ref:N}} annotations.
@@ -48,6 +50,8 @@ def rewrite_page_references(
             computing relative links.
         books_dir: The books directory name (default 'books').
         all_trees: Optional dict of source_id → SectionTree for cross-book lookups.
+        keep_unresolved: Keep unresolved annotations for diagnostics. If False,
+            unresolved annotations are rendered as plain page references.
     """
     # Build lookup for the primary tree
     page_to_sections, pdf_page_to_sections = _build_page_lookup(tree)
@@ -102,8 +106,10 @@ def rewrite_page_references(
                     break
 
         if not sections:
-            # No matching section anywhere — keep the annotation
-            return m.group(0)
+            if keep_unresolved:
+                # No matching section anywhere — keep the annotation
+                return m.group(0)
+            return _format_unresolved_page_ref(page_str)
 
         # Prefer leaf sections for more specific links
         leaf_sections = [s for s in sections if s[2]]  # is_leaf=True
@@ -122,7 +128,7 @@ def rewrite_page_references(
             if target_node:
                 target_path = section_note_path(target_node, target_tree, books_dir)
             else:
-                return m.group(0)  # Can't resolve, keep original
+                return m.group(0) if keep_unresolved else _format_unresolved_page_ref(page_str)
 
         # Compute relative link
         if current_note_path:
@@ -131,7 +137,15 @@ def rewrite_page_references(
             # Fallback: use absolute path within the wiki
             return f"[{title}]({target_path})"
 
-    return re.sub(r"\{\{page-ref:(\d+(?:-\d+)?)\}\}", _replace_ref, text)
+    return re.sub(r"\{\{page-ref:(\d+(?:\s*[-–]\s*\d+)?)\}\}", _replace_ref, text)
+
+
+def _format_unresolved_page_ref(page_str: str) -> str:
+    """Render an unresolved page-ref annotation back to readable text."""
+    page_str = re.sub(r"\s*([-–])\s*", r"\1", page_str.strip())
+    if "-" in page_str or "–" in page_str:
+        return f"pp. {page_str}"
+    return f"p. {page_str}"
 
 
 def _build_page_lookup(tree: SectionTree) -> tuple[dict, dict]:
@@ -175,7 +189,7 @@ def _parse_page_label(label: str) -> int | None:
     """
     try:
         # Handle ranges like "43-45" — use the first number
-        first = label.split("-")[0].strip()
+        first = re.split(r"[-–]", label)[0].strip()
         return int(first)
     except (ValueError, AttributeError):
         return None

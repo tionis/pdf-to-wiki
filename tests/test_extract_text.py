@@ -173,7 +173,7 @@ class TestExtractText:
 
             def extract_page_range(self, _pdf_path, start_page, end_page):
                 self.calls.append((start_page, end_page))
-                return f"fallback {start_page}-{end_page}"
+                return "Alpha\nalpha text\n\nBeta\nbeta text"
 
         fake_pymupdf = FakePyMuPDF()
 
@@ -186,8 +186,9 @@ class TestExtractText:
         result = _extract_with_marker(source, tree, MarkerEngine(config), config)
 
         assert fake_pymupdf.calls == [(0, 0)]
-        assert result[f"{source.source_id}/alpha"] == "fallback 0-0"
-        assert result[f"{source.source_id}/beta"] == "fallback 0-0"
+        assert "alpha text" in result[f"{source.source_id}/alpha"]
+        assert "Beta" not in result[f"{source.source_id}/alpha"]
+        assert "beta text" in result[f"{source.source_id}/beta"]
 
     def test_non_marker_extraction_reuses_same_page_sibling_ranges(
         self,
@@ -261,6 +262,223 @@ class TestExtractText:
         assert result[f"{source.source_id}/alpha"]
         assert result[f"{source.source_id}/beta"]
 
+    def test_repair_cached_image_map_uses_existing_extension(self, tmp_path: Path):
+        """Cached image maps should be repaired when only the extension changed."""
+        from pdf_to_wiki.extract.pdf_images import repair_image_map_paths
+
+        output_dir = tmp_path / "wiki"
+        assets_dir = output_dir / "books" / "book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_16_picture_1.jpeg").write_bytes(b"jpeg")
+
+        image_map = {
+            "_page_16_Picture_1.jpeg": "assets/book/page_16_picture_1.png",
+            "_page_16_Picture_1.png": "assets/book/page_16_picture_1.png",
+        }
+
+        repaired, all_exist, changed = repair_image_map_paths(image_map, output_dir, "book")
+
+        assert all_exist is True
+        assert changed == 2
+        assert repaired["_page_16_Picture_1.jpeg"] == "assets/book/page_16_picture_1.jpeg"
+        assert repaired["_page_16_Picture_1.png"] == "assets/book/page_16_picture_1.jpeg"
+
+    def test_same_page_siblings_are_trimmed_to_next_heading(self):
+        """Same-page sibling sections should not include later sibling content."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/parent"],
+            nodes={
+                "book/parent": SectionNode(
+                    section_id="book/parent",
+                    source_id="book",
+                    title="Parent",
+                    slug="parent",
+                    level=1,
+                    children=["book/alpha", "book/beta", "book/gamma"],
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/alpha": SectionNode(
+                    section_id="book/alpha",
+                    source_id="book",
+                    title="Alpha",
+                    slug="alpha",
+                    level=2,
+                    parent_id="book/parent",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/beta": SectionNode(
+                    section_id="book/beta",
+                    source_id="book",
+                    title="Beta",
+                    slug="beta",
+                    level=2,
+                    parent_id="book/parent",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/gamma": SectionNode(
+                    section_id="book/gamma",
+                    source_id="book",
+                    title="Gamma",
+                    slug="gamma",
+                    level=2,
+                    parent_id="book/parent",
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "ALPHA\nAlpha body.\n\nBETA\nBeta body.\n\nGAMMA\nGamma body."
+        extracted = {
+            "book/alpha": page_text,
+            "book/beta": page_text,
+            "book/gamma": page_text,
+        }
+
+        result = _split_overlapping_sections(extracted, tree)
+
+        assert "Alpha body" in result["book/alpha"]
+        assert "BETA" not in result["book/alpha"]
+        assert "Beta body" in result["book/beta"]
+        assert "GAMMA" not in result["book/beta"]
+        assert result["book/gamma"].startswith("GAMMA")
+        assert "Gamma body" in result["book/gamma"]
+
+    def test_same_page_sibling_trim_collapses_extra_spaces(self):
+        """Heading matching tolerates spaced-out PyMuPDF running text."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/scene-one-not", "book/like-the-others"],
+            nodes={
+                "book/scene-one-not": SectionNode(
+                    section_id="book/scene-one-not",
+                    source_id="book",
+                    title="Scene One: Not",
+                    slug="scene-one-not",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/like-the-others": SectionNode(
+                    section_id="book/like-the-others",
+                    source_id="book",
+                    title="Like the Others",
+                    slug="like-the-others",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "SCENE   ONE:   NOT\nScene body.\n\nLIKE   THE   OTHERS\nNext body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/scene-one-not": page_text,
+                "book/like-the-others": page_text,
+            },
+            tree,
+        )
+
+        assert "Scene body" in result["book/scene-one-not"]
+        assert "LIKE" not in result["book/scene-one-not"]
+        assert result["book/like-the-others"].startswith("LIKE")
+
+    def test_same_page_sibling_trim_handles_adjacent_heading_lines(self):
+        """A following sibling heading can start immediately after the current heading line."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/scene-one-not", "book/like-the-others"],
+            nodes={
+                "book/scene-one-not": SectionNode(
+                    section_id="book/scene-one-not",
+                    source_id="book",
+                    title="Scene One: Not",
+                    slug="scene-one-not",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/like-the-others": SectionNode(
+                    section_id="book/like-the-others",
+                    source_id="book",
+                    title="Like the Others",
+                    slug="like-the-others",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "SCENE   ONE:   NOT\nLIKE   THE   OTHERS\nNext body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/scene-one-not": page_text,
+                "book/like-the-others": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/scene-one-not"] == "SCENE   ONE:   NOT"
+        assert result["book/like-the-others"].startswith("LIKE")
+
+    def test_same_page_sibling_trim_normalizes_spaced_hyphen_headings(self):
+        """Boundary trimming should match TOC hyphens to extracted spaced dashes."""
+        from pdf_to_wiki.ingest.extract_text import _split_overlapping_sections
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        tree = SectionTree(
+            source_id="book",
+            root_ids=["book/one-flower-esports", "book/prileps-covenant"],
+            nodes={
+                "book/one-flower-esports": SectionNode(
+                    section_id="book/one-flower-esports",
+                    source_id="book",
+                    title="One-Flower Esports",
+                    slug="one-flower-esports",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+                "book/prileps-covenant": SectionNode(
+                    section_id="book/prileps-covenant",
+                    source_id="book",
+                    title="Prilep’s Covenant",
+                    slug="prileps-covenant",
+                    level=1,
+                    pdf_page_start=0,
+                    pdf_page_end=0,
+                ),
+            },
+        )
+        page_text = "Previous entry.\n\nONE - FLOWER ESPORTS\nCurrent body.\n\nPRILEP’S COVENANT\nNext body."
+
+        result = _split_overlapping_sections(
+            {
+                "book/one-flower-esports": page_text,
+                "book/prileps-covenant": page_text,
+            },
+            tree,
+        )
+
+        assert result["book/one-flower-esports"].startswith("ONE - FLOWER ESPORTS")
+        assert "Previous entry" not in result["book/one-flower-esports"]
+        assert "PRILEP" not in result["book/one-flower-esports"]
+        assert result["book/prileps-covenant"].startswith("PRILEP")
+
 class TestSplitMarkdownByHeadings:
     """Tests for the split_markdown_by_headings function."""
 
@@ -276,6 +494,22 @@ class TestSplitMarkdownByHeadings:
         result = split_markdown_by_headings(md, sections)
         assert "Content for one" in result["s1"]
         assert "Content for two" in result["s2"]
+
+    def test_split_normalizes_spaced_hyphen_headings(self):
+        """Marker heading matching should tolerate spaced dashes in extracted headings."""
+        from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
+
+        md = "# ONE - FLOWER ESPORTS\nCurrent body.\n\n# PRILEP’S COVENANT\nNext body."
+        sections = [
+            ("s1", "One-Flower Esports", 0, 0),
+            ("s2", "Prilep’s Covenant", 0, 0),
+        ]
+
+        result = split_markdown_by_headings(md, sections)
+
+        assert "Current body" in result["s1"]
+        assert "PRILEP" not in result["s1"]
+        assert "Next body" in result["s2"]
 
     def test_absorb_unmatched_sub_heading(self):
         """Sub-headings not in TOC should be absorbed by parent section."""

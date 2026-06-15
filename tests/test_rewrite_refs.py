@@ -152,6 +152,41 @@ class TestRewritePageReferences:
         # Should keep annotation when no section matches
         assert "{{page-ref:999}}" in result
 
+    def test_no_matching_section_can_fall_back_to_plain_text(self):
+        nodes = {
+            "test-book/intro": _make_node("test-book/intro", "Intro", 1, 10),
+        }
+        tree = SectionTree(source_id="test-book", nodes=nodes, root_ids=["test-book/intro"])
+        text = "See {{page-ref:999}} and {{page-ref:100-101}}"
+        result = rewrite_page_references(text, tree, keep_unresolved=False)
+
+        assert "{{page-ref" not in result
+        assert "p. 999" in result
+        assert "pp. 100-101" in result
+
+    def test_en_dash_page_range_can_fall_back_to_plain_text(self):
+        nodes = {
+            "test-book/intro": _make_node("test-book/intro", "Intro", 1, 10),
+        }
+        tree = SectionTree(source_id="test-book", nodes=nodes, root_ids=["test-book/intro"])
+        text = "See {{page-ref:91–92}}"
+        result = rewrite_page_references(text, tree, keep_unresolved=False)
+
+        assert "{{page-ref" not in result
+        assert "pp. 91–92" in result
+
+    def test_spaced_page_range_can_fall_back_to_plain_text(self):
+        nodes = {
+            "test-book/intro": _make_node("test-book/intro", "Intro", 1, 10),
+        }
+        tree = SectionTree(source_id="test-book", nodes=nodes, root_ids=["test-book/intro"])
+        text = "See {{page-ref:78- 79}} and {{page-ref:17\n- 5}}"
+        result = rewrite_page_references(text, tree, keep_unresolved=False)
+
+        assert "{{page-ref" not in result
+        assert "pp. 78-79" in result
+        assert "pp. 17-5" in result
+
     def test_no_tree(self):
         """Without tree, references should remain as annotations."""
         from pdf_to_wiki.repair.normalize import repair_text

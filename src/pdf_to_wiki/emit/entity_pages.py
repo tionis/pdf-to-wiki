@@ -95,6 +95,7 @@ def generate_entity_pages(
     artifacts = ArtifactStore(config.resolved_artifact_dir())
     output_dir = config.resolved_output_dir()
     books_dir = config.books_dir
+    entities_dir = output_dir / books_dir / source_id / "entities"
 
     # Resolve SHA-256 for content-addressed artifact lookup
     db = CacheDB(config.resolved_cache_db_path())
@@ -105,6 +106,8 @@ def generate_entity_pages(
     # Load glossary data
     glossary_data = artifacts.load_json(content_key, "glossary")
     if not glossary_data:
+        if force and entities_dir.exists():
+            _cleanup_stale_entity_pages(entities_dir, output_dir, set())
         logger.warning(f"No glossary data for {source_id}. Run 'glossary' command first.")
         return {}
 
@@ -116,7 +119,6 @@ def generate_entity_pages(
     from pdf_to_wiki.models import SectionTree as ST
     tree = ST(**tree_data)
 
-    entities_dir = output_dir / books_dir / source_id / "entities"
     entities_dir.mkdir(parents=True, exist_ok=True)
 
     # Build a set of all glossary terms for cross-referencing
@@ -167,6 +169,17 @@ def generate_entity_pages(
             defn_display = definition[:497] + "..."
         else:
             defn_display = definition
+        if "assets/" in defn_display:
+            from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+            defn_display = _rewrite_asset_paths(
+                defn_display,
+                f"{books_dir}/{source_id}/entities/{slug}.md",
+                books_dir,
+                source_id,
+                section_title=term,
+                output_dir=output_dir,
+            )
         lines.append(f"> {defn_display}")
         lines.append("")
 
@@ -200,9 +213,31 @@ def generate_entity_pages(
 
     # Generate entities/index.md
     _emit_entities_index(glossary_data, tree, entities_dir, output_dir, books_dir, source_id)
+    _cleanup_stale_entity_pages(
+        entities_dir,
+        output_dir,
+        set(emit_manifest.values()) | {f"{books_dir}/{source_id}/entities/index.md"},
+    )
 
     logger.info(f"Generated {len(emit_manifest)} entity pages for {source_id}")
     return emit_manifest
+
+
+def _cleanup_stale_entity_pages(
+    entities_dir: Path,
+    output_dir: Path,
+    expected_rel_paths: set[str],
+) -> None:
+    """Remove old entity pages that are no longer generated."""
+    removed = 0
+    for md_file in sorted(entities_dir.glob("*.md")):
+        rel_path = str(md_file.relative_to(output_dir))
+        if rel_path in expected_rel_paths:
+            continue
+        md_file.unlink()
+        removed += 1
+    if removed:
+        logger.info(f"Removed {removed} stale entity page{'s' if removed != 1 else ''}")
 
 
 def _find_related_terms(

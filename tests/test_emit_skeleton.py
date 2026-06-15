@@ -48,6 +48,52 @@ class TestEmitSkeleton:
         for sid, rel_path in manifest.items():
             assert (output_dir / rel_path).exists(), f"Missing file: {output_dir / rel_path}"
 
+    def test_empty_parent_note_lists_child_sections(self, tmp_path: Path, config: WikiConfig):
+        pdf_path = tmp_path / "book.pdf"
+        toc = [
+            [1, "Chapter 1", 1],
+            [2, "Overview", 2],
+        ]
+        create_test_pdf(pdf_path, num_pages=5, toc_entries=toc)
+
+        _run_full_pipeline(str(pdf_path), config)
+        manifest = emit_skeleton("book", config)
+
+        output_dir = config.resolved_output_dir()
+        parent_path = output_dir / manifest["book/chapter-1"]
+        content = parent_path.read_text()
+
+        assert "## Sections" in content
+        assert "- [Overview](" in content
+        assert "Content extraction not yet populated" not in content
+
+    def test_body_h1_headings_are_demoted_after_title_dedup(self):
+        from pdf_to_wiki.emit.markdown_writer import _render_note
+        from pdf_to_wiki.models import SectionNode, SectionTree
+
+        node = SectionNode(
+            section_id="book/chapter",
+            source_id="book",
+            title="Chapter",
+            slug="chapter",
+            level=1,
+            pdf_page_start=0,
+            pdf_page_end=0,
+        )
+        tree = SectionTree(source_id="book", nodes={node.section_id: node}, root_ids=[node.section_id])
+
+        content = _render_note(
+            node,
+            tree,
+            "book.pdf",
+            "a" * 64,
+            "# Chapter\n\n# Body Subsection\n\nBody.",
+        )
+
+        assert content.count("\n# ") == 1
+        assert "# Chapter" in content
+        assert "## Body Subsection" in content
+
     def test_frontmatter(self, tmp_path: Path, config: WikiConfig):
         pdf_path = tmp_path / "book.pdf"
         toc = [[1, "Chapter 1", 1]]
@@ -212,6 +258,34 @@ class TestEmitSkeleton:
         assert "section_id: alias-a/chapter-1" in content
         assert "Cached alias body." in content
 
+    def test_duplicate_sha_extracted_text_remaps_independent_of_cached_tree_alias(self, tmp_path: Path, config: WikiConfig):
+        """Extracted text aliases are remapped even when the cached tree already uses the requested alias."""
+        pdf_a = tmp_path / "alias-a.pdf"
+        pdf_b = tmp_path / "alias-b.pdf"
+        toc_entries = [[1, "Chapter 1", 1]]
+        create_test_pdf(pdf_a, num_pages=5, toc_entries=toc_entries)
+        shutil.copyfile(pdf_a, pdf_b)
+
+        source_a = register_pdf(str(pdf_a), config)
+        extract_toc(source_a.source_id, config)
+        extract_page_labels(source_a.source_id, config)
+        tree_a = build_section_tree(source_a.source_id, config)
+        source_b = register_pdf(str(pdf_b), config)
+
+        section_id_a = next(iter(tree_a.nodes))
+        section_id_b = section_id_a.replace(source_a.source_id, source_b.source_id, 1)
+        artifacts = ArtifactStore(config.resolved_artifact_dir())
+        artifacts.save_json(source_a.sha256, "extract_text", {section_id_b: "Body from alias B."})
+
+        manifest = emit_skeleton(source_a.source_id, config, force=True)
+
+        output_dir = config.resolved_output_dir()
+        emitted_path = output_dir / next(iter(manifest.values()))
+        content = emitted_path.read_text()
+        assert "section_id: alias-a/chapter-1" in content
+        assert "Body from alias B." in content
+        assert "Content extraction not yet populated" not in content
+
 
 class TestEmitFilters:
     """Tests for --sections and --page-range filters."""
@@ -324,6 +398,107 @@ class TestImageAltText:
         )
         assert result == "![Map](../.assets/_page_12_Figure_0.jpeg)"
         assert ".assets/assets/" not in result
+
+    def test_asset_path_uses_existing_extension(self, tmp_path: Path):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+        output_dir = tmp_path / "wiki"
+        assets_dir = output_dir / "books" / "my-book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_16_picture_1.jpeg").write_bytes(b"jpeg")
+
+        text = "![Roll](assets/my-book/page_16_picture_1.png)"
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/chapter/section.md",
+            "books",
+            "my-book",
+            section_title="Roll",
+            output_dir=output_dir,
+        )
+
+        assert result == "![Roll](../.assets/page_16_picture_1.jpeg)"
+
+    def test_marker_asset_path_normalizes_to_existing_asset(self, tmp_path: Path):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+        output_dir = tmp_path / "wiki"
+        assets_dir = output_dir / "books" / "my-book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_12_picture_0.jpeg").write_bytes(b"jpeg")
+
+        text = "![Map](MyBook.assets/_page_12_Picture_0.png)"
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/chapter/section.md",
+            "books",
+            "my-book",
+            section_title="Map",
+            output_dir=output_dir,
+        )
+
+        assert result == "![Map](../.assets/page_12_picture_0.jpeg)"
+
+    def test_marker_asset_path_falls_back_to_nearby_page_asset(self, tmp_path: Path):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+        output_dir = tmp_path / "wiki"
+        assets_dir = output_dir / "books" / "my-book" / ".assets"
+        assets_dir.mkdir(parents=True)
+        (assets_dir / "page_14_picture_0.png").write_bytes(b"png")
+
+        text = "![Map](../.assets/_page_12_Picture_99.jpeg)"
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/chapter/section.md",
+            "books",
+            "my-book",
+            section_title="Map",
+            output_dir=output_dir,
+        )
+
+        assert result == "![Map](../.assets/page_14_picture_0.png)"
+
+    def test_missing_asset_path_is_removed(self, tmp_path: Path):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+        output_dir = tmp_path / "wiki"
+        assets_dir = output_dir / "books" / "my-book" / ".assets"
+        assets_dir.mkdir(parents=True)
+
+        text = "Before\n![Map](../.assets/_page_12_Picture_99.jpeg)\nAfter"
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/chapter/section.md",
+            "books",
+            "my-book",
+            section_title="Map",
+            output_dir=output_dir,
+        )
+
+        assert "_page_12_Picture_99" not in result
+        assert "Before" in result
+        assert "After" in result
+
+    def test_dangling_asset_image_path_is_removed(self):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+        text = (
+            'Before\n<span id="page-166-0"></span>![](assets/_page_166_Picture_0.jpe\n\n'
+            "**Defined in:** [Ranged Combat](../combat/ranged-combat.md) (p. 165)\nAfter"
+        )
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/entities/barely-concealed.md",
+            "books",
+            "my-book",
+            section_title="Barely Concealed",
+        )
+
+        assert "_page_166_Picture_0" not in result
+        assert "Before" in result
+        assert "**Defined in:** [Ranged Combat](../combat/ranged-combat.md) (p. 165)" in result
+        assert "After" in result
 
     def test_no_title_keeps_empty_alt(self):
         from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths

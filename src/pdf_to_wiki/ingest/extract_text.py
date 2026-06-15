@@ -16,7 +16,6 @@ Results are cached as JSON artifacts. The step is resumable.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
 
 from pdf_to_wiki.cache.artifact_store import ArtifactStore
 from pdf_to_wiki.cache.db import CacheDB
@@ -255,6 +254,7 @@ def _extract_with_marker(source, tree: SectionTree, engine, config: WikiConfig) 
             text = page_range_cache[cache_key]
             extracted[section_id] = text
 
+    extracted = _split_overlapping_sections(extracted, tree)
     return extracted
 
 
@@ -288,81 +288,117 @@ def _find_overlapping_siblings(tree: SectionTree) -> set[str]:
 def _split_overlapping_sections(
     extracted: dict[str, str], tree: SectionTree,
 ) -> dict[str, str]:
-    """Trim prefix pollution from sections that share a start page.
+    """Trim boundary pollution from sections that share a start page.
 
     When two sibling sections start on the same page, PyMuPDF gives
     both of them the entire page — including content from previous
-    sections that appears before the heading on that page.
+    sections before the heading and content from following sibling
+    sections after it.
 
     We fix this by trimming each affected section's text to start at
-    its OWN heading. We ONLY trim the prefix (content before the
-    heading). The section keeps all content from the heading onward
-    through its full page range — multi-page sections are never
-    truncated.
+    its own heading and, when the next sibling starts on the same page,
+    to end before that next sibling's heading. Multi-page sections are
+    never truncated at a later-page sibling.
 
     This only applies to sections that share a start page with a
     sibling — it does NOT aggressively trim all sections.
     """
     import re
 
-    # Group siblings by parent
-    parent_children: dict[str | None, list[str]] = {}
-    for section_id, node in tree.nodes.items():
-        if node.parent_id not in parent_children:
-            parent_children[node.parent_id] = []
-        parent_children[node.parent_id].append(section_id)
+    def normalize_heading(line: str) -> str:
+        line = line.strip()
+        line = re.sub(r"<[^>]+>", "", line)
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = re.sub(r"[*_`\[\]():]", "", line)
+        line = line.replace("\u00ad", "")
+        if any(dash in line for dash in "-‐‑‒–—"):
+            line = re.sub(r"\s*[-‐‑‒–—]\s*", "-", line)
+        line = line.replace("‘", "'").replace("’", "'")
+        line = re.sub(r"\s+", " ", line)
+        line = line.strip().rstrip(".,;:!?")
+        return line.casefold()
 
-    # Collect section IDs that share a start page with a sibling
-    needs_trim = set()
-    for parent_id, child_ids in parent_children.items():
+    def find_heading_matches(text: str, title: str) -> list[tuple[int, int]]:
+        target = normalize_heading(title)
+        if not target:
+            return []
+
+        matches: list[tuple[int, int]] = []
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            line_text = line.rstrip("\r\n")
+            if normalize_heading(line_text) == target:
+                matches.append((offset, offset + len(line)))
+            offset += len(line)
+        return matches
+
+    # Group siblings by canonical tree order.
+    parent_children: dict[str | None, list[str]] = {None: list(tree.root_ids)}
+    for section_id, node in tree.nodes.items():
+        if node.children:
+            parent_children[section_id] = list(node.children)
+
+    # Collect section IDs that share a start page with a sibling, and the
+    # later same-page siblings that can terminate their text.
+    needs_trim: set[str] = set()
+    following_same_page: dict[str, list[str]] = {}
+    for child_ids in parent_children.values():
         if len(child_ids) < 2:
             continue
-        for i in range(len(child_ids) - 1):
-            node_i = tree.nodes[child_ids[i]]
-            node_j = tree.nodes[child_ids[i + 1]]
-            if node_i.pdf_page_start == node_j.pdf_page_start:
-                needs_trim.add(child_ids[i])
-                needs_trim.add(child_ids[i + 1])
+        for i, section_id in enumerate(child_ids):
+            node = tree.nodes[section_id]
+            prev_same_page = any(
+                tree.nodes[prev_id].pdf_page_start == node.pdf_page_start
+                for prev_id in child_ids[:i]
+            )
+            later_same_page = [
+                later_id
+                for later_id in child_ids[i + 1:]
+                if tree.nodes[later_id].pdf_page_start == node.pdf_page_start
+            ]
+            if prev_same_page or later_same_page:
+                needs_trim.add(section_id)
+            if later_same_page:
+                following_same_page[section_id] = later_same_page
 
     if not needs_trim:
         return extracted
 
-    # Trim prefix from overlapping sections only
     trimmed = 0
     for section_id in needs_trim:
         text = extracted.get(section_id, "")
-        if not text or len(text) < 50:
+        if not text:
             continue
         node = tree.nodes[section_id]
 
-        heading_pattern = (
-            r"^#{0,3}\s*\*{0,2}"
-            + re.escape(node.title)
-            + r"\*{0,2}\s*$"
-        )
-
-        matches = list(re.finditer(heading_pattern, text, re.MULTILINE | re.IGNORECASE))
+        matches = find_heading_matches(text, node.title)
         if not matches:
             continue
 
-        first_match = matches[0]
-        lines_before = text[:first_match.start()].count('\n')
-        if lines_before <= 1:
-            continue  # Already starts at or near the heading
+        start, start_line_end = matches[0]
+        end = len(text)
 
-        # Trim: keep everything from the first heading match onwards.
-        # This preserves all multi-page content after the heading.
-        trimmed_text = text[first_match.start():].strip()
-        if len(trimmed_text) >= 50:
+        for later_id in following_same_page.get(section_id, []):
+            later_node = tree.nodes[later_id]
+            later_matches = [
+                match
+                for match in find_heading_matches(text, later_node.title)
+                if match[0] >= start_line_end
+            ]
+            if later_matches:
+                end = min(end, later_matches[0][0])
+
+        trimmed_text = text[start:end].strip()
+        if trimmed_text and trimmed_text != text.strip():
             extracted[section_id] = trimmed_text
             trimmed += 1
             logger.debug(
-                f"Trimmed '{node.title}' to start at own heading "
-                f"(removed {lines_before} lines of preceding content)"
+                f"Trimmed overlapping section '{node.title}' "
+                f"from {len(text)} to {len(trimmed_text)} chars"
             )
 
     if trimmed:
-        logger.info(f"Trimmed {trimmed} overlapping sections to start at their own headings")
+        logger.info(f"Trimmed {trimmed} overlapping sections to same-page heading boundaries")
 
     return extracted
 
@@ -374,9 +410,8 @@ def _extract_images(source, config: WikiConfig) -> dict[str, str]:
     Returns a dict mapping Marker-style filenames to wiki-root-relative paths.
     Caches the image map for reuse.
     """
-    from pathlib import Path
     from pdf_to_wiki.cache.artifact_store import ArtifactStore
-    from pdf_to_wiki.extract.pdf_images import extract_pdf_images
+    from pdf_to_wiki.extract.pdf_images import extract_pdf_images, repair_image_map_paths
 
     artifacts = ArtifactStore(config.resolved_artifact_dir())
     output_dir = config.resolved_output_dir()
@@ -384,19 +419,19 @@ def _extract_images(source, config: WikiConfig) -> dict[str, str]:
     # Check for cached image map
     cached_images = artifacts.load_json(source.sha256, "pdf_images")
     if cached_images:
-        # Verify at least one referenced image still exists.
-        # Images are stored in books/source_id/.assets/ but the image_map
-        # keys use wiki-root-relative paths (assets/source_id/...) for
-        # compatibility with _rewrite_asset_paths(). Validate by checking
-        # the actual file location.
-        assets_dir = output_dir / config.books_dir / source.source_id / ".assets"
-        some_exist = any(
-            (assets_dir / PurePosixPath(p).name).exists()
-            for p in cached_images.values()
+        repaired_images, all_exist, changed = repair_image_map_paths(
+            cached_images,
+            output_dir,
+            source.source_id,
+            books_dir=config.books_dir,
         )
-        if some_exist:
-            logger.info(f"Using cached image map: {len(cached_images)} images")
-            return cached_images
+        if changed:
+            artifacts.save_json(source.sha256, "pdf_images", repaired_images)
+            logger.info(f"Repaired {changed} cached image-map path(s)")
+        if all_exist:
+            logger.info(f"Using cached image map: {len(repaired_images)} images")
+            return repaired_images
+        logger.info("Cached image map has missing targets; re-extracting PDF images")
 
     # Extract images from PDF
     image_map = extract_pdf_images(source.path, source.source_id, output_dir, books_dir=config.books_dir)

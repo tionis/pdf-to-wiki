@@ -263,7 +263,7 @@ def _extract_emdash_definitions(text: str) -> list[tuple[str, str]]:
     """
     results = []
     # Match **Term —** or **Term –** (em-dash or en-dash inside bold)
-    for m in re.finditer(r'\*\*([^*]+?)\s*[—–]+\s*\*\*\s*', text):
+    for m in re.finditer(r'\*\*([^*\n]+?)\s*[—–]+\s*\*\*\s*', text):
         term = m.group(1).strip()
         # Get definition text until next bold term or double blank line
         rest = text[m.end():]
@@ -296,7 +296,7 @@ def _extract_emdash_outside_definitions(text: str) -> list[tuple[str, str]]:
     the bold markers.
     """
     results = []
-    for m in re.finditer(r'\*\*([^*]{2,80})\*\*\s*[—–]+\s*', text):
+    for m in re.finditer(r'\*\*([^*\n]{2,80})\*\*\s*[—–]+\s*', text):
         term = m.group(1).strip()
         # Skip if term is a structured field
         if term.rstrip(":").strip() in STRUCTURED_FIELD_LABELS:
@@ -330,7 +330,7 @@ def _extract_colon_definitions(text: str) -> list[tuple[str, str]]:
     extract_structured_fields().
     """
     results = []
-    for m in re.finditer(r'\*\*([^*]{2,60})\*\*:\s*', text):
+    for m in re.finditer(r'\*\*([^*\n]{2,60})\*\*:\s*', text):
         term = m.group(1).strip()
         # Skip Marker page-reference artifacts
         if term.startswith("(p.") or term.startswith("(see p."):
@@ -418,6 +418,16 @@ def _is_valid_term(term: str, definition: str) -> bool:
     # Strip formatting artifacts
     term = term.strip()
     if not term or len(term) < 2:
+        return False
+    if len(term) > 80:
+        return False
+    if len(re.findall(r"\b\w+\b", term)) > 8:
+        return False
+    if "\n" in term or "\r" in term:
+        return False
+    if "#" in term or "|" in term:
+        return False
+    if re.search(r"[.!?]\s+", term):
         return False
 
     # Skip purely numeric/punctuation terms
@@ -528,6 +538,17 @@ def emit_glossary_md(source_id: str, config: "WikiConfig") -> "Path":  # noqa: F
             defn_display = definition[:297] + "..."
         else:
             defn_display = definition
+        if "assets/" in defn_display:
+            from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+
+            defn_display = _rewrite_asset_paths(
+                defn_display,
+                f"{books_dir}/{source_id}/glossary.md",
+                books_dir,
+                source_id,
+                section_title=term,
+                output_dir=output_dir,
+            )
 
         # Build section link if tree is available
         source_ref = ""

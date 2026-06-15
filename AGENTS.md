@@ -46,7 +46,7 @@ These are **non-negotiable** unless explicitly reconsidered:
   - `AGENTS.md` (if agent-facing conventions change)
 - **Run the test suite** before declaring work done: `uv run pytest tests/ -v`
 - **Tests must use `engine="pymupdf"`** — Marker requires ML models and takes minutes per test.
-- **317 tests passing** — run `uv run pytest tests/ -q` to verify.
+- **344 tests passing** — run `uv run pytest tests/ -q` to verify.
 
 ---
 
@@ -78,6 +78,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/emit/markdown_writer.py` | Markdown emission with YAML frontmatter, `_rewrite_asset_paths()` (alt text population), `_filter_sections()`, stale file cleanup |
 | `src/pdf_to_wiki/emit/obsidian_paths.py` | Deterministic path generation (slug → directory/file structure) |
 | `src/pdf_to_wiki/emit/validate.py` | Post-build validation: broken links, missing images, orphan files, unresolved page refs |
+| `src/pdf_to_wiki/emit/audit.py` | Quality audit: placeholders, tiny leaf notes, sibling heading bleed, suspicious entity pages |
 | `src/pdf_to_wiki/cache/migrate.py` | Cache migration: old source_id layout → hash-addressed layout (`migrate-cache` CLI) |
 | `src/pdf_to_wiki/ingest/diagnostics.py` | Font/encoding diagnostics (`diagnose` CLI) |
 | `src/pdf_to_wiki/ingest/import_blobforge.py` | BlobForge import: reuse distributed Marker output (`import-blobforge` CLI) |
@@ -88,7 +89,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/cache/` | SQLite cache, artifact store (hash-addressed), step manifests |
 | `src/pdf_to_wiki/llm/` | (Stub) Dropped from roadmap — kept as placeholder |
 | `data/` | Runtime data (cache, artifacts, outputs) — gitignored |
-| `tests/` | Test suite (317 tests) |
+| `tests/` | Test suite (344 tests) |
 
 ---
 
@@ -148,6 +149,7 @@ pdf-to-wiki build <source_id>         # Run full pipeline (6+ steps)
 pdf-to-wiki build-all                  # Build all registered PDFs + global index
 pdf-to-wiki repair <source_id>        # Re-emit with repair/normalization
 pdf-to-wiki validate <source_id>       # Check for broken links, missing images, orphans
+pdf-to-wiki audit <source_id>          # Audit output quality beyond broken links
 pdf-to-wiki glossary <source_id>       # Extract glossary entries (#x2014;emit to emit glossary.md)
 pdf-to-wiki entities <source_id>       # Generate entity cross-reference stubs
 pdf-to-wiki diagnose <source_id>       # Font/encoding diagnostics [--pages P-R] [--json]

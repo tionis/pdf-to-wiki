@@ -34,7 +34,12 @@ def repair_text(
     # Page reference rewriting requires section tree context
     if tree is not None:
         from pdf_to_wiki.repair.rewrite_refs import rewrite_page_references
-        text = rewrite_page_references(text, tree, current_note_path=current_note_path)
+        text = rewrite_page_references(
+            text,
+            tree,
+            current_note_path=current_note_path,
+            keep_unresolved=False,
+        )
     return text
 
 

@@ -464,6 +464,10 @@ def _normalize_title(title: str) -> str:
     t = re.sub(r"[*_`\[\]():]", "", t)
     # Strip soft hyphens
     t = t.replace("\u00ad", "")
+    # Normalize dash spacing so "One-Flower" and "ONE - FLOWER" match.
+    if any(dash in t for dash in "-‐‑‒–—"):
+        t = re.sub(r"\s*[-‐‑‒–—]\s*", "-", t)
+    t = t.replace("‘", "'").replace("’", "'")
     # Collapse whitespace and lowercase
     t = " ".join(t.split()).lower().strip()
     # Strip trailing punctuation
