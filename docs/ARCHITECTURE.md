@@ -74,8 +74,8 @@ Engines are registered via `@register_engine("name")` decorator and instantiated
 - Models downloaded on first use (~2GB), cached in `~/.cache/datalab/models/`
 - `extract_full_pdf()`: Converts entire PDF in one pass (most efficient)
 - `split_markdown_by_headings()`: **3-pass algorithm** splits full-PDF Markdown into per-section content:
-  - **Pass 1 (Match):** Find each section's heading, track claimed heading ranges
-  - **Pass 2 (Absorb):** Extend matched sections forward through consecutive unclaimed heading ranges (preserves tables under sub-headings like "Ranged Weapons Chart")
+  - **Pass 1 (Match):** Find each section's heading, track claimed heading ranges. Matching strips inline Marker page-anchor HTML before title normalization.
+  - **Pass 2 (Absorb):** Extend matched sections forward through consecutive unclaimed deeper sub-heading ranges, plus same-level headings whose page anchors remain inside the current section page range (preserves tables under sub-headings like "Ranged Weapons Chart"; stops at claimed, shallower, or out-of-range same-level headings)
   - **Pass 3 (Assemble):** Build section text from full range
 - `_extract_by_page_range()`: Fallback using `<span id="page-N-X">` anchors
 - Consecutive same-title headings are merged (Marker sometimes emits heading twice: once for table, once for body)
@@ -119,7 +119,7 @@ Engines are registered via `@register_engine("name")` decorator and instantiated
 - PyMuPDF extracts images per page → `extract_pdf_images()` in `pdf_images.py`
 - Images saved as PNG to `books/<source_id>/.assets/` (hidden directory per book)
 - Content-hash deduplication prevents duplicate images across pages
-- Marker image references (`![_page_N_Picture_X.jpeg]`) rewritten to note-relative paths during emission
+- Marker image references (`![_page_N_Picture_X.jpeg]` or `assets/_page_N_Figure_X.jpeg`) rewritten to note-relative `.assets/` paths during emission
 - Fallback matching for page-index misalignment between Marker and PyMuPDF
 
 ## Data Model

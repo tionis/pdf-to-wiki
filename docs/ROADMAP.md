@@ -13,7 +13,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - **Chronicles of Darkness** (301 pages, 521 sections, 37 table sections, 1.63M chars)
 - **Shadowrun 5E Core Rulebook** (502 pages, 544 sections, 3-level deep TOC, 2.66M chars)
 
-**303 tests passing.**
+**309 tests passing.**
 
 ---
 
@@ -113,7 +113,7 @@ Build a pipeline that ingests pen-and-paper rulebook PDFs and produces a structu
 - [x] 281 tests passing
 - [x] Hash-addressed artifact storage (SHA-256 keyed with prefix sharding, source_id aliases)
 - [x] Cache migration utility (migrate-cache CLI, old source_id → hash-addressed layout)
-- [x] 303 tests passing
+- [x] 309 tests passing
 
 ---
 
@@ -265,6 +265,16 @@ These items were evaluated and removed from the roadmap:
 ---
 
 ## Change Log
+
+### 2026-06-13 — Marker split quality and BlobForge rebuild fixes, 309 tests
+
+- Marker heading splitting is stricter around ambiguous matches:
+  - Inline Marker page-anchor HTML is stripped before title normalization (`# <span ...></span>SCION TERMS` now matches `Scion Terms`)
+  - One-token generic headings no longer claim more specific TOC entries (for example `Scion` no longer claims `Scion Terms`)
+  - Unclaimed same-level headings are absorbed only when page anchors place them inside the current section's PDF page range; out-of-range same-level headings and shallower headings stop absorption
+- BlobForge/Marker image references like `assets/_page_12_Figure_0.jpeg` now rewrite to `.assets/_page_12_Figure_0.jpeg` instead of broken `.assets/assets/...` paths.
+- `import-blobforge --build` now continues into the build when the `marker_full_md.md` artifact already exists, so rerunning the command can regenerate notes from cached BlobForge Markdown.
+- 6 new regression tests for split boundaries, page-bounded same-level chart absorption, inline anchors, generic heading rejection, BlobForge asset paths, and skipped-import build execution.
 
 ### 2026-06-08 — BlobForge S3 auto-import, 303 tests
 

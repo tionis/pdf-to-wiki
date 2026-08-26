@@ -420,6 +420,99 @@ class TestImportBlobForge:
         assert calls["markdown_path"] is None
         assert "S3 key:" in result.output
 
+    def test_cli_build_runs_when_import_skips_existing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """--build should run even when the BlobForge artifact already exists."""
+        import importlib
+
+        from pdf_to_wiki.cli import main
+
+        build_section_tree_module = importlib.import_module(
+            "pdf_to_wiki.ingest.build_section_tree"
+        )
+        extract_page_labels_module = importlib.import_module(
+            "pdf_to_wiki.ingest.extract_page_labels"
+        )
+        extract_text_module = importlib.import_module(
+            "pdf_to_wiki.ingest.extract_text"
+        )
+        extract_toc_module = importlib.import_module("pdf_to_wiki.ingest.extract_toc")
+        import_blobforge_module = importlib.import_module(
+            "pdf_to_wiki.ingest.import_blobforge"
+        )
+        markdown_writer_module = importlib.import_module(
+            "pdf_to_wiki.emit.markdown_writer"
+        )
+
+        pdf_path = tmp_path / "cli_existing.pdf"
+        self._create_test_pdf(pdf_path)
+        calls: list[str] = []
+
+        def fake_import_blobforge(**kwargs):
+            calls.append("import")
+            return {
+                "source_id": "cli-existing",
+                "status": "skipped_existing",
+                "chars": 123,
+                "images": 0,
+                "message": "Marker artifact already exists",
+            }
+
+        def fake_step(name):
+            def _inner(*args, **kwargs):
+                calls.append(name)
+                return {} if name in {"extract_text", "emit_skeleton"} else []
+            return _inner
+
+        monkeypatch.setattr(
+            import_blobforge_module, "import_blobforge", fake_import_blobforge
+        )
+        monkeypatch.setattr(extract_toc_module, "extract_toc", fake_step("toc"))
+        monkeypatch.setattr(
+            extract_page_labels_module,
+            "extract_page_labels",
+            fake_step("page_labels"),
+        )
+        monkeypatch.setattr(
+            build_section_tree_module,
+            "build_section_tree",
+            fake_step("section_tree"),
+        )
+        monkeypatch.setattr(
+            extract_text_module, "extract_text", fake_step("extract_text")
+        )
+        monkeypatch.setattr(
+            markdown_writer_module, "emit_skeleton", fake_step("emit_skeleton")
+        )
+
+        result = CliRunner().invoke(
+            main,
+            [
+                "--cache-dir",
+                str(tmp_path / "cache"),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "import-blobforge",
+                str(pdf_path),
+                "--build",
+                "--no-validate",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert calls == [
+            "import",
+            "toc",
+            "page_labels",
+            "section_tree",
+            "extract_text",
+            "emit_skeleton",
+        ]
+        assert "Running build for cli-existing" in result.output
+
     def test_import_saves_blobforge_info(self, tmp_path: Path, config: WikiConfig):
         """BlobForge info.json is saved as an artifact."""
         from pdf_to_wiki.cache.artifact_store import ArtifactStore

@@ -140,11 +140,12 @@ class TestSplitMarkdownByHeadings:
 
         md = (
             "# Weapons\n"
-            "# Ranged Weapons Chart\n"
+            "Weapon intro.\n"
+            "## Ranged Weapons Chart\n"
             "| Type | Dmg |\n"
             "|------|-----|\n"
             "| Pistol | 2 |\n"
-            "# Melee Weapons Chart\n"
+            "## Melee Weapons Chart\n"
             "| Weapon | Dmg |\n"
             "|--------|-----|\n"
             "| Knife | 1 |\n"
@@ -223,8 +224,8 @@ class TestSplitMarkdownByHeadings:
         assert "Sub A content" in result["alpha"]  # level 2 = within depth
         assert "Sub A1 content" not in result["alpha"]  # level 3 = beyond depth
 
-    def test_absorb_depth_stops_at_deeper_unclaimed(self):
-        """Depth limit prevents absorbing a level-1 heading after a level-2."""
+    def test_absorb_stops_at_same_level_unclaimed_heading(self):
+        """Unclaimed same-level headings should not be absorbed."""
         from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
 
         md = (
@@ -239,15 +240,61 @@ class TestSplitMarkdownByHeadings:
             ("chapter", "Chapter", 1, 3),
         ]
 
-        # With default max_absorb_depth=3, level-1 headings (diff=0)
-        # are NOT absorbed because the level difference (1-1=0) is <= 0
-        # But wait — level diff is heading_level - matched_level = 1-1 = 0,
-        # which is <= 3, so it WOULD be absorbed. This actually tests
-        # that a second same-level heading is absorbed by default.
-        # With max_absorb_depth=0, it should stop.
-        result = split_markdown_by_headings(md, sections, max_absorb_depth=0)
+        result = split_markdown_by_headings(md, sections, max_absorb_depth=3)
         assert "Chapter intro" in result["chapter"]
-        assert "Another Chapter" not in result["chapter"]  # level diff 0 > 0
+        assert "Detail text" in result["chapter"]
+        assert "Another Chapter" not in result["chapter"]
+
+    def test_absorb_same_level_heading_inside_section_page_range(self):
+        """Same-level chart headings inside the section page range are kept."""
+        from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
+
+        md = (
+            '<span id="page-10-0"></span>\n'
+            "# Weapons\n"
+            "Weapon intro.\n"
+            "# Ranged Weapons Chart\n"
+            "| Type | Dmg |\n"
+            "|------|-----|\n"
+            "| Pistol | 2 |\n"
+            '<span id="page-11-0"></span>\n'
+            "# Melee Weapons Chart\n"
+            "| Weapon | Dmg |\n"
+            "|--------|-----|\n"
+            "| Knife | 1 |\n"
+            '<span id="page-12-0"></span>\n'
+            "# Equipment\n"
+            "This is outside the weapons section.\n"
+        )
+        sections = [
+            ("weapons", "Weapons", 10, 11),
+        ]
+
+        result = split_markdown_by_headings(md, sections, max_absorb_depth=3)
+        assert "| Pistol |" in result["weapons"]
+        assert "| Knife |" in result["weapons"]
+        assert "Equipment" not in result["weapons"]
+
+    def test_absorb_stops_at_shallower_unclaimed_heading(self):
+        """Unclaimed shallower headings should not be absorbed."""
+        from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
+
+        md = (
+            "## Section\n"
+            "Section content.\n"
+            "### Detail\n"
+            "Detail text.\n"
+            "# New Chapter\n"
+            "This should not be included.\n"
+        )
+        sections = [
+            ("section", "Section", 1, 3),
+        ]
+
+        result = split_markdown_by_headings(md, sections, max_absorb_depth=3)
+        assert "Section content" in result["section"]
+        assert "Detail text" in result["section"]
+        assert "New Chapter" not in result["section"]
 
     def test_absorb_depth_with_claimed_sections(self):
         """Depth limit doesn't override claimed heading boundaries."""
@@ -326,7 +373,7 @@ class TestSplitMarkdownByHeadings:
         assert "Game intro text" in result["game_intro"]
 
     def test_fuzzy_match_too_low_score_rejected(self):
-        """Fuzzy matches below 0.5 score are rejected."""
+        """Low fuzzy matches are rejected."""
         from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
 
         md = "# Completely Unrelated\nRandom text.\n"
@@ -339,11 +386,43 @@ class TestSplitMarkdownByHeadings:
         # Falls back to page-range extraction (empty in this case since no page anchors)
         assert "weapons" in result  # Entry exists but may be empty
 
+    def test_heading_with_inline_page_anchor_matches_title(self):
+        """Inline Marker page anchors should not prevent heading matches."""
+        from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
+
+        md = "# <span id=\"page-16-0\"></span>SCION TERMS\nLexicon content.\n"
+        sections = [
+            ("scion_terms", "Scion Terms", 16, 16),
+        ]
+        result = split_markdown_by_headings(md, sections)
+
+        assert "Lexicon content" in result["scion_terms"]
+
+    def test_generic_one_token_heading_does_not_claim_specific_section(self):
+        """A generic one-word heading should not match a specific TOC title."""
+        from pdf_to_wiki.extract.marker_engine import split_markdown_by_headings
+
+        md = (
+            '<span id="page-0-0"></span>\n'
+            "# SCION\n"
+            "Credits content.\n"
+            '<span id="page-16-0"></span>\n'
+            "Correct lexicon content.\n"
+        )
+        sections = [
+            ("scion_terms", "Scion Terms", 16, 16),
+        ]
+        result = split_markdown_by_headings(md, sections)
+
+        assert "Correct lexicon content" in result["scion_terms"]
+        assert "Credits content" not in result["scion_terms"]
+
     def test_strip_heading_affixes(self):
         """Test the _strip_heading_affixes helper function."""
         from pdf_to_wiki.extract.marker_engine import _strip_heading_affixes
 
         assert _strip_heading_affixes("the combat") == "combat"
+        assert _strip_heading_affixes("the combat chapter") == "combat"
         assert _strip_heading_affixes("chapter 3 spells") == "spells"
         assert _strip_heading_affixes("introduction cont") == "introduction"
         assert _strip_heading_affixes("1. opening") == "opening"

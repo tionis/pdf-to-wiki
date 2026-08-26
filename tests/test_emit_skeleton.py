@@ -280,6 +280,19 @@ class TestImageAltText:
         assert "![A diagram](" in result
         assert "![Combat Rules](" not in result
 
+    def test_blobforge_asset_path_drops_assets_prefix(self):
+        from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
+        text = "![Map](assets/_page_12_Figure_0.jpeg)"
+        result = _rewrite_asset_paths(
+            text,
+            "books/my-book/chapter/section.md",
+            "books",
+            "my-book",
+            section_title="Map",
+        )
+        assert result == "![Map](../.assets/_page_12_Figure_0.jpeg)"
+        assert ".assets/assets/" not in result
+
     def test_no_title_keeps_empty_alt(self):
         from pdf_to_wiki.emit.markdown_writer import _rewrite_asset_paths
         text = "![](assets/my-book/page_0_picture_0.png)"

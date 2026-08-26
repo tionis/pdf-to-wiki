@@ -538,15 +538,14 @@ def _rewrite_asset_paths(text: str, note_path: str, books_dir: str, source_id: s
             alt_text = clean_title
         # Only rewrite wiki-root-relative paths
         if img_path.startswith("assets/"):
-            # Extract just the filename (drop assets/source_id/ prefix)
-            # assets/source_id/page_N_picture_X.png → page_N_picture_X.png
+            # Extract just the filename, dropping either:
+            #   assets/source_id/page_N_picture_X.png
+            # or BlobForge/Marker-style:
+            #   assets/_page_N_Picture_X.jpeg
             path_parts = PurePosixPath(img_path)
-            if len(path_parts.parts) >= 3:
-                # Skip assets/ and source_id/ — just keep the filename
+            if len(path_parts.parts) >= 2:
                 filename = path_parts.name
                 return f"![{alt_text}]({prefix}{filename})"
-            else:
-                return f"![{alt_text}]({prefix}{img_path})"
         return m.group(0)
 
     return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _replace, text)

@@ -31,7 +31,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 - **Standard Markdown relative links** (`[Title](../path/section.md)`) — NOT Obsidian `[[wiki-links]]`.
 - **Parent sections clip content** to only pages before their first child's start page, preventing massive duplication.
 - **Single-root TOC unwrapping**: When a PDF has one root whose slug matches `source_id`, its children are promoted to root level with slug deduplication.
-- **Marker sub-heading absorption**: When splitting Marker output, unclaimed sub-headings (not in the TOC) are absorbed by the parent section. This preserves tables under headings like "Ranged Weapons Chart" inside "Weapons".
+- **Marker sub-heading absorption**: When splitting Marker output, unclaimed deeper sub-headings (not in the TOC) are absorbed by the parent section. Same-level unclaimed headings are absorbed only when page anchors keep them inside the current section's PDF page range; shallower or out-of-range headings stop absorption. This preserves tables under headings like "Ranged Weapons Chart" inside "Weapons" without swallowing later sections.
 - **Preserve backwards compatibility of persisted artifacts** unless intentionally migrating them.
 
 ---
@@ -46,7 +46,7 @@ These are **non-negotiable** unless explicitly reconsidered:
   - `AGENTS.md` (if agent-facing conventions change)
 - **Run the test suite** before declaring work done: `uv run pytest tests/ -v`
 - **Tests must use `engine="pymupdf"`** — Marker requires ML models and takes minutes per test.
-- **303 tests passing** — run `uv run pytest tests/ -q` to verify.
+- **309 tests passing** — run `uv run pytest tests/ -q` to verify.
 
 ---
 
@@ -88,7 +88,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 | `src/pdf_to_wiki/cache/` | SQLite cache, artifact store (hash-addressed), step manifests |
 | `src/pdf_to_wiki/llm/` | (Stub) Dropped from roadmap — kept as placeholder |
 | `data/` | Runtime data (cache, artifacts, outputs) — gitignored |
-| `tests/` | Test suite (303 tests) |
+| `tests/` | Test suite (309 tests) |
 
 ---
 
@@ -99,7 +99,7 @@ These are **non-negotiable** unless explicitly reconsidered:
 Marker often produces sub-headings that aren't in the PDF's TOC (e.g., "Ranged Weapons Chart" inside a "Weapons" section). The splitter uses a **3-pass algorithm**:
 
 1. **Pass 1 (Match):** Find each section's heading in the Marker Markdown, building `section_matches` and `heading_claimed` sets
-2. **Pass 2 (Absorb):** For each matched section, extend forward through consecutive unclaimed heading ranges until hitting one claimed by another section
+2. **Pass 2 (Absorb):** For each matched section, extend forward through consecutive unclaimed deeper heading ranges and page-bounded same-level ranges until hitting a claimed, shallower, or out-of-range same-level heading
 3. **Pass 3 (Assemble):** Build section text from the full range (matched heading through last absorbed heading)
 
 This ensures tables and content under unTOC'd sub-headings aren't lost. Doubling total content from 785K → 1.63M chars on CoD.
@@ -118,7 +118,7 @@ Many PDFs have one root node whose title matches the book title (e.g., "Chronicl
 
 ### Image Extraction & Rewriting
 
-PyMuPDF extracts images from each page to `books/<source_id>/.assets/` as PNG files. Content-hash deduplication prevents duplicate images. Marker's image references (`![_page_N_Picture_X.jpeg]`) are rewritten to note-relative paths (`![](.assets/page_N_picture_X.png)`). Fallback matching handles page-index misalignment between Marker and PyMuPDF.
+PyMuPDF extracts images from each page to `books/<source_id>/.assets/` as PNG files. Content-hash deduplication prevents duplicate images. Marker's image references (`![_page_N_Picture_X.jpeg]` or `assets/_page_N_Figure_X.jpeg`) are rewritten to note-relative `.assets/` paths. Fallback matching handles page-index misalignment between Marker and PyMuPDF.
 
 ### No-TOC PDF Fallback
 

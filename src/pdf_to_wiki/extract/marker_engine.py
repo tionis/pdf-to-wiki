@@ -190,7 +190,7 @@ def split_markdown_by_headings(
             unclaimed sub-headings into a matched section. E.g., if the
             matched heading is level 2 and max_absorb_depth=3, headings
             up to level 5 will be absorbed. Default 3 is permissive;
-            set to 1 for strict same-level-only absorption.
+            set to 1 to absorb only immediate deeper sub-headings.
 
     Returns:
         Dict mapping section_id → extracted Markdown text.
@@ -228,6 +228,11 @@ def split_markdown_by_headings(
                 continue
         merged_ranges.append((pos, end, level, title))
     heading_ranges = merged_ranges
+    heading_pages = _estimate_heading_pages(lines, heading_ranges)
+    section_pages = {
+        section_id: (start_page, end_page)
+        for section_id, _title, start_page, end_page in sections
+    }
 
     # Pass 1: For each section, find the best matching heading range.
     # Build a set of heading-range indices that are claimed by sections.
@@ -255,7 +260,7 @@ def split_markdown_by_headings(
             if title_clean and ht_clean:
                 if title_clean in ht_clean or ht_clean in title_clean:
                     score = min(len(title_clean), len(ht_clean)) / max(len(title_clean), len(ht_clean)) * 80
-                    if score > best_score and len(ht_clean) >= 4:
+                    if score >= 50 and score > best_score and len(ht_clean) >= 4:
                         best_score = score
                         matched_idx = j
 
@@ -271,10 +276,6 @@ def split_markdown_by_headings(
     # 2. Page-proximity bonus (heading on/near the section's start page)
     # 3. Prefix/suffix stripping ("The", "Chapter", section numbers)
     if unmatched_sections:
-        # Build a map of heading_range index → approximate page number
-        # (estimated from page anchors in the markdown text)
-        heading_pages = _estimate_heading_pages(lines, heading_ranges)
-
         for section_id, title, start_page, end_page in unmatched_sections:
             title_clean = _normalize_title(title)
             title_tokens = set(title_clean.split())
@@ -329,8 +330,10 @@ def split_markdown_by_headings(
                     best_score = score
                     matched_idx = j
 
-            # Require a minimum fuzzy score of 0.5
-            if matched_idx is not None and best_score >= 0.5:
+            # Require a meaningful fuzzy score. A one-token overlap such
+            # as "Scion Terms" → "Scion" scores 0.5 and is too generic
+            # without a page-proximity bonus.
+            if matched_idx is not None and best_score >= 0.6:
                 section_matches[section_id] = matched_idx
                 heading_claimed.add(matched_idx)
 
@@ -344,24 +347,36 @@ def split_markdown_by_headings(
     # The max_absorb_depth parameter limits how deep sub-headings can be
     # relative to the matched heading. E.g., if the matched heading is
     # level 2 and max_absorb_depth=3, only headings at level 3-5 are
-    # absorbed. A heading at level 1 (deeper than the parent) would not
-    # be absorbed, preventing a pathological document from pulling in
-    # an entire chapter.
+    # absorbed. Same-level unclaimed headings are absorbed only when page
+    # anchors place them inside the current section's page range; otherwise
+    # they stop absorption because they likely start a new section absent
+    # from the TOC. Shallower unclaimed headings always stop absorption.
     section_end_idx: dict[str, int] = {}  # section_id → last heading_range index
     for section_id, match_idx in section_matches.items():
         end_idx = match_idx
         matched_level = heading_ranges[match_idx][2]
+        start_page, end_page = section_pages[section_id]
         # Look ahead at subsequent heading ranges
         for j in range(match_idx + 1, len(heading_ranges)):
             if j in heading_claimed:
                 # This heading is claimed by another section — stop
                 break
-            # Check depth limit: only absorb if the heading is deep enough
-            # relative to the matched heading
+            # Absorb true sub-headings normally. Marker sometimes emits
+            # in-section chart/table headings at the same Markdown level
+            # as their parent; keep those only when page anchors still
+            # place them inside the current TOC section's page range.
             sub_level = heading_ranges[j][2]
-            if (sub_level - matched_level) > max_absorb_depth:
-                # Too deep — stop absorbing. This heading likely starts
-                # a new major section that just happens to be unclaimed.
+            level_diff = sub_level - matched_level
+            if level_diff < 0:
+                break
+            if level_diff == 0:
+                if _heading_in_page_range(j, heading_pages, start_page, end_page):
+                    end_idx = j
+                    continue
+                break
+            if level_diff > max_absorb_depth:
+                # Too deep — stop absorbing. This heading likely belongs
+                # to structure Marker inferred but the PDF TOC omitted.
                 break
             # Unclaimed heading within depth limit — absorb it
             end_idx = j
@@ -442,8 +457,11 @@ def _extract_by_page_range(markdown: str, start_page: int, end_page: int) -> str
 
 def _normalize_title(title: str) -> str:
     """Normalize a heading title for fuzzy matching."""
+    # Strip inline HTML tags such as Marker page anchors:
+    # <span id="page-16-0"></span>SCION TERMS -> SCION TERMS
+    t = re.sub(r"<[^>]+>", "", title)
     # Strip Markdown formatting
-    t = re.sub(r"[*_`\[\]():]", "", title)
+    t = re.sub(r"[*_`\[\]():]", "", t)
     # Strip soft hyphens
     t = t.replace("\u00ad", "")
     # Collapse whitespace and lowercase
@@ -456,7 +474,7 @@ def _normalize_title(title: str) -> str:
 # Common heading prefixes/suffixes to strip for fuzzy matching
 # These are words commonly added by markers but not in the TOC
 _STRIP_PREFIXES = {"the", "a", "an", "chapter", "ch", "section", "part", "book", "appendix"}
-_STRIP_SUFFIXES = {"cont", "contd", "continued", "(cont)", "(continued)"}
+_STRIP_SUFFIXES = {"chapter", "cont", "contd", "continued", "(cont)", "(continued)"}
 
 
 def _strip_heading_affixes(title: str) -> str:
@@ -506,7 +524,7 @@ def _estimate_heading_pages(
     # Build map of line → page number from page anchors
     anchor_pages: list[tuple[int, int]] = []  # (line_idx, page_num)
     for i, line in enumerate(lines):
-        m = re.match(r'<span\s+id="page-(\d+)-\d+"\s*>\s*</span>', line)
+        m = re.search(r'<span\s+id="page-(\d+)-\d+"\s*>\s*</span>', line)
         if m:
             anchor_pages.append((i, int(m.group(1))))
 
@@ -525,6 +543,17 @@ def _estimate_heading_pages(
         result[j] = page
 
     return result
+
+
+def _heading_in_page_range(
+    heading_idx: int,
+    heading_pages: dict[int, int],
+    start_page: int,
+    end_page: int,
+) -> bool:
+    """Return whether a heading's estimated page is inside a section range."""
+    page = heading_pages.get(heading_idx)
+    return page is not None and start_page <= page <= end_page
 
 
 def save_images(

@@ -17,6 +17,7 @@ dependencies = [
     "PyYAML>=6.0.0",
     "platformdirs>=3.0.0",
     "tomli>=2.0.0;python_version<'3.11'",
+    "boto3>=1.43.29",
 ]
 
 [project.optional-dependencies]

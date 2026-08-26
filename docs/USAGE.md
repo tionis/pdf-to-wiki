@@ -268,7 +268,7 @@ Options:
 - `--markdown <path>` — Path to already-extracted content.md file
 - no `--zip`/`--markdown` — Fetch BlobForge conversion zip from S3 by PDF SHA-256 hash
 - `--force` — Overwrite existing marker artifact
-- `--build` — Automatically run the full pipeline after import
+- `--build` — Automatically run the full pipeline after import, including when the Marker artifact already exists and the import is skipped
 - `--glossary` — Extract glossary and entity pages (auto-enabled for Marker)
 - `--no-validate` — Skip post-build validation
 

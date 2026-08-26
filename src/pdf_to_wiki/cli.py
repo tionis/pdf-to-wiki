@@ -644,9 +644,11 @@ def import_blobforge_cmd(ctx: click.Context, pdf_path: str, zip_path: str | None
 
     if status == "skipped_existing":
         click.echo(result["message"])
-        return
+        if not run_build:
+            return
 
-    click.echo(f"\n✅ Imported. Run 'pdf-to-wiki build {source_id} --engine marker' to complete the pipeline.")
+    if status != "skipped_existing":
+        click.echo(f"\n✅ Imported. Run 'pdf-to-wiki build {source_id} --engine marker' to complete the pipeline.")
 
     if run_build:
         click.echo(f"\n=== Running build for {source_id} ===")
