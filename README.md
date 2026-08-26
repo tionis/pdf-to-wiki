@@ -1,5 +1,7 @@
 # Rulebook Wiki Pipeline
 
+> Note: I'm working on replacing this workflow with [Blobforge](https://github.com/tionis/BlobForge) for distributed marker based PDF to Markdown Conversions and then using [vulcan](https://github.com/tionis/vulcan) to split the resulting documents into markdown trees. I'm archiving this for now.
+
 Convert pen-and-paper rulebook PDFs into structured Obsidian Markdown wikis.
 
 ## Installation
